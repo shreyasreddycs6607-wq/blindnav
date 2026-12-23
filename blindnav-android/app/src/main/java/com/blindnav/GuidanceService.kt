@@ -25,23 +25,20 @@ import androidx.lifecycle.LifecycleService
 class GuidanceService : LifecycleService() {
     private var wake: PowerManager.WakeLock? = null
 
-    private fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         val app = application as BlindNavApp
         if (intent?.action == ACTION_STOP_GUIDANCE) app.liveOn = false
 
-        val wantCamera = app.liveOn && has(Manifest.permission.CAMERA)
+        val types = wanted(app)
+        val wantCamera = types and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA != 0
+        val wantLocation = types and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION != 0
         val sharing = app.share.active
-        val wantLocation = (app.navOn || sharing) && has(Manifest.permission.ACCESS_FINE_LOCATION)
-        var types = 0
-        if (wantCamera) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        if (wantLocation) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-
-        if (types == 0) { stopAll(app); return START_NOT_STICKY }
+        val promised = startedFor
+        startedFor = 0
+        if (types == 0 && promised == 0) { stopAll(app); return START_NOT_STICKY }
         try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(wantCamera, app.navOn && wantLocation, sharing && wantLocation), types)
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(wantCamera, app.navOn && wantLocation, sharing && wantLocation), if (types != 0) types else promised)
         } catch (e: Exception) {
             // Android refused (e.g. camera type started from the background). Say so rather than fail silently.
             app.liveOn = false
@@ -50,6 +47,7 @@ class GuidanceService : LifecycleService() {
             return START_NOT_STICKY
         }
 
+        if (types == 0) { stopAll(app); return START_NOT_STICKY } // no longer needed by the time it started
         if (sharing && wantLocation) app.share.ensureRunning()
 
         if (wantCamera) {
@@ -121,15 +119,27 @@ class GuidanceService : LifecycleService() {
         private const val CHANNEL = "guidance"
         private const val NOTIFICATION_ID = 1
 
+        /** What a start was requested for but not yet confirmed. Android kills the app if such a start is never followed by startForeground(). */
+        private var startedFor = 0
+
+        /** The service types that are needed and permitted right now; 0 = the service has nothing it may do. */
+        private fun wanted(app: BlindNavApp): Int {
+            fun has(p: String) = ContextCompat.checkSelfPermission(app, p) == PackageManager.PERMISSION_GRANTED
+            val cam = if (app.liveOn && has(Manifest.permission.CAMERA)) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+            val loc = if ((app.navOn || app.share.active) && has(Manifest.permission.ACCESS_FINE_LOCATION)) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
+            return cam or loc
+        }
+
         /** Reconciles the service with app.liveOn / app.navOn. Call after either changes, from a visible activity. */
         fun sync(context: Context) {
             val app = context.applicationContext as BlindNavApp
             val intent = Intent(context, GuidanceService::class.java)
-            if (app.liveOn || app.navOn || app.share.active) {
+            val types = wanted(app)
+            if (types != 0) {
                 // Android refuses to start a foreground service from the background (e.g. while the screen is closing).
                 // Then the running service just keeps its current state.
-                try { ContextCompat.startForegroundService(context, intent) } catch (e: IllegalStateException) { }
-            } else context.stopService(intent)
+                try { startedFor = types; ContextCompat.startForegroundService(context, intent) } catch (e: IllegalStateException) { startedFor = 0 }
+            } else if (startedFor == 0) context.stopService(intent)
         }
     }
 }

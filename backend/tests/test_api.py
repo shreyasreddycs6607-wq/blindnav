@@ -297,3 +297,22 @@ def test_ai_caps_hold_even_with_many_devices(monkeypatch):
     assert ask("b").status_code == 200
     r = ask("c")  # a fresh device cannot get around the overall cap
     assert r.status_code == 429 and "tomorrow" in r.json()["error"]["message"] and len(calls) == 3
+
+
+def test_gemini_request_and_failure_log_without_key(monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", "very-secret")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    urls = []
+
+    def ok(req):
+        urls.append(str(req.url))
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "Hello."}]}}]})
+
+    fake(ok)
+    ask = lambda: client.post("/v1/assistant/chat", json={"message": "hi"}, headers=auth())
+    assert ask().json() == {"reply": "Hello.", "language": "en", "model": "gemini"}
+    assert "gemini-3.5-flash-lite:generateContent" in urls[0] and "very-secret" not in urls[0]
+    fake(lambda req: httpx.Response(429, text="quota exceeded"))
+    assert ask().status_code == 502
+    log = capsys.readouterr().out
+    assert "gemini answered 429: quota exceeded" in log and "very-secret" not in log

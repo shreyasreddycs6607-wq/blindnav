@@ -262,7 +262,7 @@ class Gemini(Provider):
             if image_b64 and i == len(messages) - 1:
                 parts.insert(0, {"inline_data": {"mime_type": "image/jpeg", "data": image_b64}})
             contents.append({"role": "model" if m["role"] == "assistant" else "user", "parts": parts})
-        model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
         async with _client() as c:
             r = await c.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -291,8 +291,10 @@ async def run_ai(system: str, messages: list[dict], image_b64: str | None = None
     for p in ps:  # fallback: first provider that answers wins
         try:
             return await p.complete(system, messages, image_b64, max_tokens), p.name
-        except Exception:
-            continue
+        except httpx.HTTPStatusError as e:  # the provider's reason (bad key, no quota, unknown model); request headers with the key are not in it
+            print(f"AI provider {p.name} answered {e.response.status_code}: {e.response.text[:300]}", flush=True)
+        except Exception as e:
+            print(f"AI provider {p.name} failed: {type(e).__name__}", flush=True)
     raise ApiError(502, "upstream_failed", "All AI providers failed. Try again.")
 
 

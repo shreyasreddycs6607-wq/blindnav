@@ -6,7 +6,7 @@ Advisory cloud features only: scene description, questions, Kannada/Telugu OCR, 
 ## Run
 ```
 pip install -r requirements.txt
-python -m pytest -q                       # 22 tests, no network or keys needed
+python -m pytest -q                       # 23 tests, no network or keys needed
 set GEMINI_API_KEY=...                     # from Google AI Studio; keep keys in this server's environment, never in the app or in chat
 set GOOGLE_MAPS_API_KEY=...                # optional; also ANTHROPIC_API_KEY / OPENAI_API_KEY as fallbacks
 set BLINDNAV_SECRET=some-long-random-string
@@ -17,7 +17,7 @@ Point the app's Settings > Server address at `http://<this-pc-ip>:8000` (phone a
 ## Settings (environment variables)
 | Variable | Purpose |
 |---|---|
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | Google Gemini (default model `gemini-2.5-flash`: check it is still current and that your key has access) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Google Gemini (default model `gemini-3.5-flash-lite`, which Google names as the replacement for the retired 2.5 Flash; checked 23 Dec 2026) |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Anthropic (default model `claude-haiku-5-5`) |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Any OpenAI-compatible API |
 | `BLINDNAV_PROVIDERS` | Order tried, default `gemini,anthropic,openai`. Unconfigured ones are skipped; if one fails the next is used |

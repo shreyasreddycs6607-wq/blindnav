@@ -205,4 +205,32 @@ class PhoneFlowTest {
         screen(); app.hub.handle(Command.CallName("ambulance"))
         val i = started()!!; assertEquals(Intent.ACTION_DIAL, i.action); assertEquals("tel:112", i.dataString)
     }
+
+    private fun services() = generateSequence { shadowOf(app as Application).nextStartedService }.map { it.component?.shortClassName }.toList()
+    private val track get() = Track("a", "b", "https://x/t/a", System.currentTimeMillis() / 1000 + 3600)
+
+    /** On a real phone this killed the app in the middle of an S O S. */
+    @Test fun liveLocationWithoutPermissionNeverStartsTheService() {
+        app.share.begin(track)
+        assertTrue(services().isEmpty())
+        shadowOf(app as Application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        app.share.begin(track)
+        assertEquals(listOf(".GuidanceService"), services())
+        while (shadowOf(app as Application).nextStoppedService != null) { } // from the refused start above
+        app.share.stop() // before Android has started it: must not be cancelled, the service ends itself
+        assertNull(shadowOf(app as Application).nextStoppedService)
+        val sv = Robolectric.buildService(GuidanceService::class.java).create().startCommand(0, 1).get()
+        assertTrue("startForeground must have been called", shadowOf(sv).lastForegroundNotificationId == 1)
+        assertTrue(shadowOf(sv).isStoppedBySelf)
+    }
+
+    @Test fun firstLaunchOnALockedPhoneGreetsAfterUnlocking() {
+        app.settings.welcomed = false
+        lockPhone()
+        val a = screen(); idle(3)
+        assertNull(shadowOf(a.get()).lastRequestedPermission)
+        shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
+        a.pause().stop().restart().start().resume(); idle(3)
+        assertTrue(shadowOf(a.get()).lastRequestedPermission.requestedPermissions.contains(android.Manifest.permission.ACCESS_FINE_LOCATION))
+    }
 }

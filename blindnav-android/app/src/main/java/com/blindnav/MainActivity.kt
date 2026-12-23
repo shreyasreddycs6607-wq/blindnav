@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 
 class MainActivity : ComponentActivity() {
     private lateinit var controller: AppController
+    private var greet = false
     private var pendingPermission: ((Boolean) -> Unit)? = null
     private val hub get() = (application as BlindNavApp).hub
 
@@ -21,7 +22,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (hub.sosPending) setShowWhenLocked(true)
-        val byCommand = hub.hasPending // opened to carry out a spoken command: do not talk over it
+        greet = savedInstanceState == null && !hub.hasPending // opened to carry out a spoken command: do not talk over it
         controller = AppController(
             this,
             askPermission = { perms, cb -> pendingPermission = cb; permissionLauncher.launch(perms) },
@@ -32,7 +33,6 @@ class MainActivity : ComponentActivity() {
         )
         hub.controller = controller
         setContent { AppUi(controller) }
-        if (savedInstanceState == null) window.decorView.postDelayed({ if (hub.visible && !byCommand && !controller.sosCounting) controller.welcome() }, 1500)
     }
 
     override fun onStart() {
@@ -46,6 +46,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         hub.takePending()?.let { controller.run(it) }
         hub.onReturn()
+        // Behind the lock screen nothing can be answered, so the greeting waits for the next time the screen is really shown.
+        if (greet) window.decorView.postDelayed({
+            if (greet && hub.visible && !hub.locked && !controller.sosCounting) { greet = false; controller.welcome() }
+        }, 1500)
     }
 
     /** Volume keys, for when the assistant service is not enabled (otherwise it sees them first, in every app). */

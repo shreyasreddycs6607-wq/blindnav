@@ -325,7 +325,7 @@ class Hub(private val app: BlindNavApp) {
     private fun send() = phone { sv ->
         sv.pressSend(onlyWhatsApp = awaitingSend) { sent ->
             if (sent) { awaitingSend = false; app.alerter.say("Message sent.", Priority.SOS) }
-            else app.alerter.say(if (awaitingSend) "I could not press send. Say send to try again, or say call to ring instead." else "I cannot find a send button here.", Priority.SOS)
+            else app.alerter.say(if (awaitingSend) "I cannot see the send button. If WhatsApp wants your fingerprint, touch the sensor, then say send. Or say call to ring instead." else "I cannot find a send button here.", Priority.SOS)
         }
     }
 

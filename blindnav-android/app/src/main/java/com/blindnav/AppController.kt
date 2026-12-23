@@ -71,11 +71,23 @@ class AppController(
     /** First start: permissions once, up front (never during an emergency), then one emergency contact, all by voice. */
     fun welcome() {
         if (settings.welcomed) {
-            ensureMic { say("BlindNav ready. Say a command, or say help.") }
+            ensureMic {
+                val place = ContextCompat.checkSelfPermission(act, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                say("BlindNav ready. " + when {
+                    settings.contacts.isEmpty() -> "No emergency contact is saved. Say add contact."
+                    !place -> "S O S cannot tell where you are, because location is not allowed. Say allow permissions."
+                    else -> "Say a command, or say help."
+                })
+            }
             return
         }
         say("Welcome to BlindNav. I work by voice. Please allow the permissions that appear now: microphone, camera, location, phone and notifications. " +
             "Press allow for each one.")
+        askAll()
+    }
+
+    /** All permissions in one go. Also "allow permissions", for whoever skipped some the first time. */
+    private fun askAll() {
         val all = buildList {
             add(Manifest.permission.RECORD_AUDIO); add(Manifest.permission.CAMERA)
             add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION); add(Manifest.permission.CALL_PHONE)
@@ -382,7 +394,8 @@ class AppController(
             else hub.callFirst("")
         }
 
-        if (cloudReady()) {
+        val mayLocate = ContextCompat.checkSelfPermission(act, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (cloudReady() && mayLocate) { // a live link without a position would only mislead
             main.postDelayed({ deliver(null) }, 4000)
             Bg.run({ backend.trackStart(hours) }) { r ->
                 r.onSuccess { t ->
@@ -425,6 +438,7 @@ class AppController(
             Command.Describe -> describeScene()
             Command.Sos -> { go(Screen.HOME); triggerSos() }
             Command.AddContact -> addContact()
+            Command.Permissions -> askAll()
             Command.OpenSettings -> { go(Screen.SETTINGS); say("Settings are open. A sighted person can help here. You can also say: speak Kannada, faster, slower, or add contact.") }
             is Command.Navigate -> navigateTo(c.destination)
             is Command.Ask -> askQuestion(c.question)

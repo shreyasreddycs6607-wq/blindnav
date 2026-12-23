@@ -24,6 +24,7 @@ sealed interface Command {
     data object Battery : Command
     data object AddContact : Command
     data object MyContacts : Command
+    data object Permissions : Command
     data object OpenSettings : Command
     data object Faster : Command
     data object Slower : Command
@@ -84,6 +85,7 @@ object CommandParser {
         put(Command.CountNotes, "count money", "count my money", "count notes", "count my notes", "count the money", "start counting")
         put(Command.NextNote, "next", "next note", "another note", "one more", "one more note", "add another note")
         put(Command.NoteTotal, "total", "what is the total", "what's the total", "how much in total", "how much money do i have")
+        put(Command.Permissions, "allow permissions", "allow permission", "permissions", "give permissions")
         put(Command.MyContacts, "my contacts", "emergency contacts", "who are my contacts", "who is my contact", "who is my emergency contact", "who are my emergency contacts")
         put(Command.Help, "help", "commands", "what can i say", "what can you do")
         put(Command.More, "more", "continue", "read more", "keep reading", "go on", "और", "ಮುಂದೆ", "ఇంకా")
