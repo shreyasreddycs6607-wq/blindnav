@@ -127,6 +127,9 @@ class Backend(private val s: Settings) {
         return (0 until arr.length()).map { arr.getJSONObject(it).let { o -> Place(o.getString("name"), LatLon(o.getDouble("lat"), o.getDouble("lon"))) } }
     }
 
+    /** Rounded to about a kilometre: the weather needs no more. */
+    fun weather(at: LatLon): String = http("GET", "/v1/weather?lat=%.2f&lon=%.2f".format(java.util.Locale.US, at.lat, at.lon)).getString("text")
+
     fun where(at: LatLon): String = http("GET", "/v1/nav/where?lat=${at.lat}&lon=${at.lon}").getString("address")
 
     /** Returns the route plus its length in metres. */

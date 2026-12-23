@@ -2,11 +2,13 @@ package com.blindnav
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.blindnav.core.Framing
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifier
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -16,16 +18,23 @@ object OcrReader {
     private val latin by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val devanagari by lazy { TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build()) }
 
-    /** Runs both recognisers and keeps the one that found more text. */
-    fun read(bmp: Bitmap, done: (String) -> Unit) {
+    /** Runs both recognisers and keeps the one that found more text. Also tells how to move the phone if text is cut off. */
+    fun read(bmp: Bitmap, done: (text: String, move: String?) -> Unit) {
         val img = InputImage.fromBitmap(bmp, 0)
+        fun give(t: Text) = done(t.text.trim(), hint(t, bmp))
         latin.process(img)
             .addOnSuccessListener { a ->
                 devanagari.process(img)
-                    .addOnSuccessListener { b -> done(listOf(a.text, b.text).maxByOrNull { it.trim().length }.orEmpty().trim()) }
-                    .addOnFailureListener { done(a.text.trim()) }
+                    .addOnSuccessListener { b -> give(if (b.text.trim().length > a.text.trim().length) b else a) }
+                    .addOnFailureListener { give(a) }
             }
-            .addOnFailureListener { done("") }
+            .addOnFailureListener { done("", null) }
+    }
+
+    private fun hint(t: Text, bmp: Bitmap): String? {
+        val b = t.textBlocks.mapNotNull { it.boundingBox }.ifEmpty { return null }
+        return Framing.hint(b.minOf { it.left } / bmp.width.toFloat(), b.minOf { it.top } / bmp.height.toFloat(),
+            b.maxOf { it.right } / bmp.width.toFloat(), b.maxOf { it.bottom } / bmp.height.toFloat())
     }
 }
 

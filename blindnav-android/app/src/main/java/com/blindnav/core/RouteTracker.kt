@@ -30,6 +30,16 @@ class RouteTracker(
     var offRoute = false
         private set
 
+    /** Answer to "how far is it". Follows the path, not a straight line. */
+    fun progress(pos: LatLon): String {
+        val p = route.path
+        if (p.size < 2 || route.steps.isEmpty()) return "I do not know the distance."
+        val seg = (0 until p.size - 1).minByOrNull { Geo.distanceToSegmentM(pos, p[it], p[it + 1]) }!!
+        val left = Geo.distanceM(pos, p[seg + 1]) + p.drop(seg + 1).zipWithNext().sumOf { (a, b) -> Geo.distanceM(a, b) }
+        val step = route.steps[idx]
+        return "About ${roundM(left)} metres to go. Next, in ${roundM(Geo.distanceM(pos, step.at))} metres, ${plain(step.instruction).replaceFirstChar { it.lowercase() }}"
+    }
+
     /** A point some metres ahead on the route, to face towards. */
     fun ahead(pos: LatLon): LatLon? {
         val p = route.path

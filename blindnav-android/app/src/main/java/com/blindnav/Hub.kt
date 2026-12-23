@@ -203,12 +203,25 @@ class Hub(private val app: BlindNavApp) {
             is Command.CallName -> when {
                 c.name.lowercase().trim() in setOf("police", "the police", "ambulance", "an ambulance", "fire brigade", "112") ->
                     open(Intent(Intent.ACTION_DIAL, Uri.parse("tel:112")), "1 1 2 is ready to dial. Press the call button.") // Android does not let apps ring it themselves
-                savedContact(c.name) != null || ContextCompat.checkSelfPermission(app, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED -> callByName(c.name)
+                knows(c.name) -> callByName(c.name)
                 else -> toScreen(c) // asks for the contacts permission
             }
-            Command.Call -> { awaitingSend = false; callFirst("") }
+            is Command.Message -> if (knows(c.name)) message(c) else toScreen(c)
+            Command.Call -> {
+                val to = sendTo.takeIf { awaitingSend && !sendingSos }
+                awaitingSend = false
+                if (to != null) dial(to, "", Priority.USER) else callFirst("")
+            }
             Command.Summarise -> phone { it.screenText().let { t -> if (t.isBlank()) say("The screen has no readable text.") else chat("Summarise this screen for me: what is it, and what can I do here?", t) } }
-            is Command.Ask -> when {
+            is Command.Alarm -> {
+                val now = java.util.Calendar.getInstance()
+                val (h, m) = com.blindnav.core.Clock.next(c, now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE))
+                open(Intent(android.provider.AlarmClock.ACTION_SET_ALARM).putExtra(android.provider.AlarmClock.EXTRA_HOUR, h).putExtra(android.provider.AlarmClock.EXTRA_MINUTES, m)
+                    .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true), "Alarm for %d:%02d %s.".format((h + 11) % 12 + 1, m, if (h < 12) "A M" else "P M"))
+            }
+            is Command.Timer -> open(Intent(android.provider.AlarmClock.ACTION_SET_TIMER).putExtra(android.provider.AlarmClock.EXTRA_LENGTH, c.seconds)
+                .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true), "Timer for " + (if (c.seconds % 60 == 0) "${c.seconds / 60} minutes." else "${c.seconds} seconds."))
+            is Command.Ask -> if (CommandParser.foreign(c.question) && cloudOn) understand(c) else when {
                 visible && CommandParser.needsCamera(c.question) -> toScreen(c)
                 visible || service == null -> chat(c.question, null)
                 else -> chat(c.question, service?.screenText())
@@ -220,6 +233,31 @@ class Hub(private val app: BlindNavApp) {
             else -> toScreen(c)
         }
     }
+
+    private val cloudOn get() = s.cloudEnabled && s.backendUrl.isNotBlank()
+
+    /**
+     * The keyword lists know few words of Hindi, Kannada and Telugu. Translate the request, and see if it is a command after all.
+     * Safety words (S O S, stop, cancel, send) never come this way: they are matched on the phone, without internet.
+     */
+    private fun understand(c: Command.Ask) {
+        say("One moment.")
+        Bg.cloud({ say("Still working. The server may be waking up.") }, {
+            backend.chat("Translate this spoken request into one short, plain English sentence, in the words the user would say. Reply with that sentence only. Request: ${c.question}", "en-IN", emptyList(), null)
+        }) { r ->
+            r.onFailure { say(it.message ?: "Could not answer.") }.onSuccess { en ->
+                val t = CommandParser.fromTranslation(en)
+                when {
+                    t != null && t !is Command.Ask -> handle(t)
+                    CommandParser.needsCamera(en) && (visible || service == null) -> toScreen(c)
+                    else -> chat(c.question, if (visible) null else service?.screenText())
+                }
+            }
+        }
+    }
+
+    /** Only whether there is a connection at all, not whether it works. An error here must never stop an S O S. */
+    val online get() = runCatching { app.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork != null }.getOrDefault(true)
 
     private fun toScreen(c: Command) {
         val ctl = controller
@@ -259,7 +297,7 @@ class Hub(private val app: BlindNavApp) {
     }
 
     private fun chat(q: String, screen: String?) {
-        if (!s.cloudEnabled || s.backendUrl.isBlank()) { say("Questions need internet. Say: turn on cloud."); return }
+        if (!cloudOn) { say("Questions need internet. Say: turn on cloud."); return }
         say("One moment.")
         Bg.cloud({ say("Still working. The server may be waking up.") }, { backend.chat(q, s.language, history.toList(), screen) }) { r ->
             r.onSuccess {
@@ -316,49 +354,58 @@ class Hub(private val app: BlindNavApp) {
 
     // ---------- S O S in WhatsApp ----------
     /** Opens the chat with the message typed. With no saved number, WhatsApp asks which chat to use. */
-    fun openWhatsApp(c: Contact?, text: String): Boolean {
+    fun openWhatsApp(c: Contact?, text: String, sos: Boolean = true): Boolean {
         for (pkg in WHATSAPP) {
             val tries = if (c == null) listOf(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text))
             else listOf(Intent(Intent.ACTION_VIEW, Uri.parse(com.blindnav.core.Whatsapp.appUrl(c.number, text))),
                 Intent(Intent.ACTION_VIEW, Uri.parse(com.blindnav.core.Whatsapp.url(c.number, text))))
-            if (tries.any { launch(it.setPackage(pkg)) }) { awaitSend(c); return true }
+            if (tries.any { launch(it.setPackage(pkg)) }) { awaitSend(c, sos); return true }
         }
         return false
     }
 
-    private fun awaitSend(c: Contact?) {
+    private var sendTo: Contact? = null
+    private var sendingSos = false
+    private val kind get() = if (sendingSos) "S O S" else "message"
+    private val sendRank get() = if (sendingSos) Priority.SOS else Priority.USER
+
+    private fun awaitSend(c: Contact?, sos: Boolean) {
         prompts = 0
+        sendTo = c; sendingSos = sos
         awaitingSend = true
         main.removeCallbacks(remind)
         val name = c?.name
         val what = if (service != null) {
-            if (name != null) "WhatsApp is open with your S O S to $name. Say send, or say cancel."
+            if (name != null) "WhatsApp is open with your $kind to $name. Say send, or say cancel."
             else "WhatsApp is open, but no emergency contact is saved. Say tap and the name of a person, then say send."
-        } else (if (name != null) "WhatsApp is open with your S O S to $name. " else "WhatsApp is open. Choose a person. ") +
+        } else (if (name != null) "WhatsApp is open with your $kind to $name. " else "WhatsApp is open. Choose a person. ") +
             "Press the send button at the bottom right. To send by voice next time, turn on assistant."
-        app.alerter.say(what, Priority.SOS)
+        app.alerter.say(what, sendRank)
         if (service != null) main.postDelayed(remind, 20_000)
     }
 
     private val remind = object : Runnable {
         override fun run() {
             if (!awaitingSend) return
-            if (++prompts > 5) { awaitingSend = false; app.alerter.say("S O S was not sent.", Priority.SOS); return }
-            if (!voice.hearing) app.alerter.say("Your S O S is not sent yet. Say send, or say cancel.", Priority.SOS)
+            if (++prompts > 5) { awaitingSend = false; app.alerter.say("Your $kind was not sent.", sendRank); return }
+            if (!voice.hearing) app.alerter.say("Your $kind is not sent yet. Say send, or say cancel.", sendRank)
             main.postDelayed(this, 20_000)
         }
     }
 
     private fun send() = phone { sv ->
         sv.pressSend(onlyWhatsApp = awaitingSend) { sent ->
-            if (sent) { awaitingSend = false; app.alerter.say("Message sent.", Priority.SOS) }
+            if (sent) { awaitingSend = false; app.alerter.say(if (online) "Message sent." else "WhatsApp has the message, but there is no internet, so it has not gone out. Say call to ring instead.", Priority.SOS) }
             else app.alerter.say(if (awaitingSend) "I cannot see the send button. If WhatsApp wants your fingerprint, touch the sensor, then say send. Or say call to ring instead." else "I cannot find a send button here.", Priority.SOS)
         }
     }
 
     fun callFirst(prefix: String) {
         val first = s.contacts.firstOrNull()
-        if (first == null) { app.alerter.say(prefix + "No emergency contact is saved. Say add contact.", Priority.SOS); return }
+        if (first == null) { // Android does not let apps ring 112 themselves
+            launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:112")))
+            app.alerter.say(prefix + "No emergency contact is saved. 1 1 2 is ready to dial. Press the call button.", Priority.SOS); return
+        }
         dial(first, prefix, Priority.SOS)
     }
 
@@ -370,9 +417,21 @@ class Hub(private val app: BlindNavApp) {
 
     private fun savedContact(name: String) = com.blindnav.core.AppMatch.best(name, s.contacts.map { it.name })?.let { s.contacts[it] }
 
-    /** Emergency contacts first, then the phone book. Always asks before ringing: names are easily misheard. */
-    fun callByName(name: String) {
-        val c = savedContact(name) ?: runCatching {
+    private fun knows(name: String) = savedContact(name) != null ||
+        ContextCompat.checkSelfPermission(app, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+    /** Reads name and text back, opens the chat with it typed, then waits for "send". */
+    fun message(m: Command.Message) {
+        val c = lookUp(m.name) ?: return say("I could not find ${m.name} in your contacts.")
+        if (m.text == null) { ask("What should I write to ${c.name}?") { message(Command.Message(c.name, it)) }; return }
+        ask("To ${c.name}: ${m.text}. Is that right? Say yes or no.") {
+            if (!CommandParser.isYes(it)) say("Not written.")
+            else if (!openWhatsApp(c, m.text, sos = false)) say("WhatsApp could not be opened.")
+        }
+    }
+
+    /** Emergency contacts first, then the phone book. */
+    private fun lookUp(name: String): Contact? = savedContact(name) ?: runCatching {
             val book = mutableListOf<Contact>()
             val col = android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
             val num = android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
@@ -381,7 +440,10 @@ class Hub(private val app: BlindNavApp) {
             }
             com.blindnav.core.AppMatch.best(name, book.map { it.name })?.let(book::get)
         }.getOrNull()
-        if (c == null) { say("I could not find $name in your contacts."); return }
+
+    /** Always asks before ringing: names are easily misheard. */
+    fun callByName(name: String) {
+        val c = lookUp(name) ?: return say("I could not find $name in your contacts.")
         ask("Call ${c.name}? Say yes or no.") { if (CommandParser.isYes(it)) dial(c, "", Priority.USER) else say("Not calling.") }
     }
 
@@ -389,8 +451,8 @@ class Hub(private val app: BlindNavApp) {
         val WHATSAPP = listOf("com.whatsapp", "com.whatsapp.w4b")
         const val ULTIMATE_ON = "Ultimate Assistant is on. I will read your screen and your notifications, and I am always listening. " +
             "Say open, tap, type, scroll, back or home. Press volume up twice to interrupt me. Say assistant off to stop."
-        const val HELP = "Press the middle of the screen once to talk, and once more to switch the microphone off. You can say: start guidance. What is in front. Read this. What note is this. Count money. Where am I. Find the door. Take me out. Take me to, and a place. Save this place as home. Remember the way, to learn a way indoors. Call, and a name. " +
-            "S O S. Add contact. What time is it. Search for something. Turn on assistant, to control the whole phone. " +
+        const val HELP = "Press the middle of the screen once to talk, and once more to switch the microphone off. You can say: start guidance. What is in front. Read this. What note is this. Count money. Where am I. Find the door. Take me out. Take me to, and a place. Save this place as home. Remember the way, to learn a way indoors. How far, on a route. Call, and a name. Message, and a name. " +
+            "S O S. Add contact. What time is it. Weather. Is the light on. Set an alarm for 6 A M. Timer 10 minutes. Search for something. Turn on assistant, to control the whole phone. " +
             "You can also ask any question. Say stop to stop anything."
     }
 }

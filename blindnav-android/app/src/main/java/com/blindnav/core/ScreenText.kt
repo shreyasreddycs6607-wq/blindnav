@@ -55,8 +55,9 @@ object Phone {
     private val words = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 
     /** Speech recognition sometimes writes digits as words, and people say "double five". */
-    private fun digits(s: String): String {
-        var t = s.lowercase()
+    internal fun digits(s: String): String {
+        // Kannada, Hindi and Telugu digits count too
+        var t = s.lowercase().map { if (it.isDigit()) '0' + Character.getNumericValue(it) else it }.joinToString("")
         words.forEachIndexed { i, w -> t = t.replace(Regex("\\b$w\\b"), "$i") }
         t = t.replace(Regex("\\b(?:oh|o)\\b"), "0")
         t = t.replace(Regex("\\bdouble (\\d)")) { it.groupValues[1].repeat(2) }

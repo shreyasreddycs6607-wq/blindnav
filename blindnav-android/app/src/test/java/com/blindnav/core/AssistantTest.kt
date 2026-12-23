@@ -178,4 +178,46 @@ class AssistantTest {
         assertTrue(t.offRoute)
         assertEquals("Walk on MG Road.", RouteTracker.plain("Walk northeast on MG Road."))
     }
+
+    @Test fun everydayQuestionsAreNotCommands() {
+        val p = CommandParser::parse
+        for (q in listOf("when does the movie start", "what is the emergency number", "how do i stop hiccups", "how much money does a nurse earn",
+            "who wrote the note to self book", "how do i cancel my train ticket")) assertEquals(Command.Ask(q), p(q))
+        // still commands
+        assertEquals(Command.Sos, p("this is an emergency")); assertEquals(Command.Sos, p("how do I call for help"))
+        assertEquals(Command.Sos, p("sos sos please come")); assertEquals(Command.StopGuidance, p("please stop now"))
+        assertEquals(Command.Currency, p("what note is this")); assertEquals(Command.Currency, p("how much money is this"))
+        assertEquals(Command.Describe, p("what is in front of me right now")); assertEquals(Command.Read, p("what does it say"))
+        assertEquals(Command.Time, p("What day is it?")); assertEquals(Command.Weather, p("will it rain today")); assertEquals(Command.LightLevel, p("is the light on"))
+    }
+
+    @Test fun alarmsAndTimers() {
+        val p = CommandParser::parse
+        assertEquals(Command.Alarm(6, 30, true), p("Set an alarm for 6:30 a.m.")); assertEquals(Command.Alarm(18, 0, true), p("alarm at 6 pm"))
+        assertEquals(Command.Alarm(0, 0, true), p("alarm for 12 am")); assertEquals(Command.Alarm(12, 0, true), p("alarm for 12 pm"))
+        assertEquals(Command.Alarm(7, 0, true), p("wake me up at 7 in the morning")); assertEquals(Command.Alarm(7, 0, false), p("wake me up at seven"))
+        assertEquals(7 to 0, Clock.next(Command.Alarm(7, 0, false), 23 * 60)); assertEquals(19 to 0, Clock.next(Command.Alarm(7, 0, false), 8 * 60))
+        assertEquals(Command.Timer(600), p("set a timer for 10 minutes")); assertEquals(Command.Timer(3600), p("timer one hour"))
+    }
+
+    @Test fun otherLanguagesAndFraming() {
+        assertTrue(CommandParser.foreign("ನಾನು ಎಲ್ಲಿದ್ದೇನೆ")); assertFalse(CommandParser.foreign("where am i"))
+        assertEquals(Command.WhereAmI, CommandParser.fromTranslation("\"Where am I?\"")); assertNull(CommandParser.fromTranslation("Send it."))
+        assertEquals(Command.Time, CommandParser.fromTranslation("The translation is: What time is it?"))
+        assertEquals(Command.Weather, CommandParser.fromTranslation("The user is asking what the weather is like today."))
+        assertEquals(Command.Ask("what is the weather in Delhi"), CommandParser.parse("what is the weather in Delhi"))
+        assertEquals("+919876543210", Phone.normalise("೯೮೭೬೫೪೩೨೧೦"))
+        assertNull(Framing.hint(0.1f, 0.1f, 0.9f, 0.9f)); assertTrue(Framing.hint(0f, 0.1f, 0.9f, 0.9f)!!.endsWith("to the left."))
+        assertTrue(Framing.hint(0f, 0.1f, 1f, 0.9f)!!.endsWith("further away."))
+    }
+
+    @Test fun messagesAndProgress() {
+        val p = CommandParser::parse
+        assertEquals(Command.Message("Amma", "I will be late"), p("Message Amma saying I will be late."))
+        assertEquals(Command.Message("Ravi", null), p("send a message to Ravi")); assertEquals(Command.Send, p("send message"))
+        assertEquals(Command.HowFar, p("how far is it?"))
+        val a = LatLon(12.9700, 77.5900); val b = LatLon(12.9720, 77.5900); val c = LatLon(12.9720, 77.5920)
+        val t = RouteTracker(Route(listOf(Step("Turn right onto MG Road.", b), Step("Arrive.", c)), listOf(a, b, c)))
+        assertEquals("About 430 metres to go. Next, in 220 metres, turn right onto MG Road.", t.progress(a)) // 222 m + 217 m
+    }
 }

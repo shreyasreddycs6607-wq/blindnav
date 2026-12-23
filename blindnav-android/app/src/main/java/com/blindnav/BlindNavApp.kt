@@ -19,4 +19,13 @@ class BlindNavApp : Application() {
 
     /** True while navigation is running (mirrors AppController, so the service can hold a location lock). */
     var navOn = false
+
+    override fun onCreate() {
+        super.onCreate()
+        registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+                if (hub.visible || hub.ultimate || liveOn) alerter.say("Battery is low. Charge the phone soon.", Priority.NAV)
+            }
+        }, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_LOW))
+    }
 }

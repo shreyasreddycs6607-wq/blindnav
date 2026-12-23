@@ -41,4 +41,17 @@ class Motion(ctx: Context) : SensorEventListener {
     }
 
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+
+    /** One reading of the light sensor; null if there is none or it stays silent. */
+    fun lux(cb: (Float?) -> Unit) {
+        val s = sm.getDefaultSensor(Sensor.TYPE_LIGHT) ?: return cb(null)
+        var done = false
+        val l = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) = finish(e.values[0])
+            override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+            fun finish(v: Float?) { if (!done) { done = true; sm.unregisterListener(this); cb(v) } }
+        }
+        sm.registerListener(l, s, SensorManager.SENSOR_DELAY_UI)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ l.finish(null) }, 2000)
+    }
 }

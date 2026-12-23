@@ -252,4 +252,20 @@ class PhoneFlowTest {
         hub.toggleMic(); idle(1); a.pause().stop(); idle(2)
         assertFalse("leaving the app switches it off", hub.voice.active || hub.micOn)
     }
+
+    @Test fun sosWithoutInternetCallsInsteadOfWhatsApp() {
+        shadowOf(app.getSystemService(android.net.ConnectivityManager::class.java)).setDefaultNetworkActive(false)
+        app.settings.contacts = listOf(Contact("Amma", "+919876543210"))
+        screen(); app.hub.handle(Command.Sos); idle(6)
+        assertEquals("tel:+919876543210", started()!!.dataString)
+    }
+
+    @Test fun messageIsOnlyPreparedNeverSentByItself() {
+        val sv = service(); val send = mutableListOf<Int>()
+        sv.root = tree(node(desc = "Send", clicked = send))
+        assertTrue(app.hub.openWhatsApp(Contact("Amma", "+919876543210"), "I will be late", sos = false))
+        assertTrue(started()!!.dataString!!.endsWith("text=I%20will%20be%20late"))
+        assertTrue(app.hub.status, app.hub.awaitingSend); idle(30); assertTrue(send.isEmpty())
+        app.hub.handle(Command.CancelSos); assertFalse(app.hub.awaitingSend); idle(60); assertTrue(send.isEmpty())
+    }
 }

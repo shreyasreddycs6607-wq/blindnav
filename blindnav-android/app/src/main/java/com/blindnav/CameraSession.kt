@@ -28,6 +28,7 @@ class CameraSession(private val context: Context) {
         private set
     private var owner: LifecycleOwner? = null
     private var provider: ProcessCameraProvider? = null
+    private var cam: androidx.camera.core.Camera? = null
 
     /** Starts the camera, or re-binds it if a different owner now needs it. */
     fun start(owner: LifecycleOwner, onError: () -> Unit) {
@@ -45,7 +46,7 @@ class CameraSession(private val context: Context) {
                 analysis.setAnalyzer(executor, ::analyze)
                 provider = future.get().also {
                     it.unbindAll()
-                    it.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+                    cam = it.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
                 }
             } catch (e: Exception) {
                 running = false
@@ -55,7 +56,16 @@ class CameraSession(private val context: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
 
+    /** A blind user cannot know that the room is dark. Returns false without a flash. Goes off when the camera stops. */
+    fun torch(on: Boolean): Boolean {
+        val c = cam?.takeIf { it.cameraInfo.hasFlashUnit() } ?: return false
+        c.cameraControl.enableTorch(on)
+        if (on) latest = null // the next picture must be a lit one
+        return true
+    }
+
     fun stop() {
+        cam = null
         running = false
         owner = null
         provider?.unbindAll()

@@ -18,8 +18,8 @@ android {
         applicationId = "com.blindnav"
         minSdk = 31 // Android 12; decision still open, see README
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.8"
+        versionCode = 7
+        versionName = "0.9"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // real phones only; keeps the APK smaller
         buildConfigField("String", "BACKEND_URL", quoted("blindnav.url"))
         buildConfigField("String", "REGISTER_KEY", quoted("blindnav.key"))

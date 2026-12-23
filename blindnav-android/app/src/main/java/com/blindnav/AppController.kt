@@ -172,7 +172,7 @@ class AppController(
         then()
     }
 
-    private fun releaseCameraIfIdle() { if (!liveOn) camera.stop() }
+    private fun releaseCameraIfIdle() { if (liveOn) camera.torch(false) else camera.stop() }
 
     /** Called when the screen leaves the foreground: a screen-bound camera would stop anyway, so reset our state. */
     fun onBackground() { seeking = 0; stopMoving(); if (!liveOn) camera.stop() }
@@ -191,10 +191,15 @@ class AppController(
     /** Waits up to ~3 s for a frame, then hands it over. */
     private fun withFrame(cb: (Bitmap) -> Unit) = ensureCamera {
         var tries = 0
+        var lit = false
         val poll = object : Runnable {
             override fun run() {
                 val f = camera.latest
                 when {
+                    f != null && !lit && Detector.meanLuma(f) < LiveGuidance.DARK_LUMA -> {
+                        lit = true
+                        main.postDelayed(this, if (camera.torch(true)) 1200 else 0) // time for the exposure to settle
+                    }
                     f != null -> cb(f)
                     ++tries > 30 -> { say("The camera is not ready. Try again."); releaseCameraIfIdle() }
                     else -> main.postDelayed(this, 100)
@@ -256,14 +261,14 @@ class AppController(
             withFrame { f ->
                 val tag = settings.language
                 val indic = tag.startsWith("kn") || tag.startsWith("te")
-                fun finish(t: String) { releaseCameraIfIdle(); status = t.take(400); hub.readAloud(t.lines().filter { it.isNotBlank() }) }
+                fun finish(t: String, move: String? = null) { releaseCameraIfIdle(); status = t.take(400); hub.readAloud(listOfNotNull(move) + t.lines().filter { it.isNotBlank() }) }
                 fun nothing() { releaseCameraIfIdle(); say("I could not find any text. Move closer, hold steady, and try again.") }
                 // onFail gets the reason the server could not read it, or null if there was simply no text.
                 fun cloud(onFail: (String?) -> Unit) {
                     if (!cloudReady()) { onFail(null); return }
                     Bg.cloud(waking, { backend.ocr(f, tag) }) { r -> r.onSuccess { if (it.isBlank()) onFail(null) else finish(it) }.onFailure { onFail(it.message) } }
                 }
-                fun local(onFail: () -> Unit) = OcrReader.read(f) { t -> if (t.isBlank()) onFail() else finish(t) }
+                fun local(onFail: () -> Unit) = OcrReader.read(f) { t, move -> if (t.isBlank()) onFail() else finish(t, move) }
                 if (indic) cloud { why ->
                     if (cloudReady() && why == null) nothing()
                     else { releaseCameraIfIdle(); say(why ?: "Kannada and Telugu reading needs internet. Say: turn on cloud.") }
@@ -286,7 +291,7 @@ class AppController(
     }
 
     private fun checkNote(tries: Int): Unit = withFrame { f ->
-        OcrReader.read(f) { text ->
+        OcrReader.read(f) { text, _ ->
             Bg.run({ currency.classify(f) }) { r ->
                 val phrase = Rupee.phrase(Rupee.fromText(text), r.getOrNull())
                 when {
@@ -417,6 +422,17 @@ class AppController(
             if (!cloudReady()) { say(here.ifEmpty { "I have your position, but naming the street needs internet. Say: turn on cloud. " } + about(f)); return@now }
             Bg.cloud(waking, { withMaps({ backend.where(f.pos) }) { hereLocation.address(f.pos) } }) { r ->
                 say(here + r.fold({ "The address is $it. ${about(f)}" }, { it.message ?: "I could not look up the address." }))
+            }
+        }
+    }
+
+    private fun weather() {
+        if (!needCloud("Weather")) return
+        ensurePlace {
+            say("Checking the weather.")
+            hereLocation.now(8000) { f ->
+                val at = f?.pos ?: hereLocation.lastKnown() ?: return@now say(NO_FIX)
+                Bg.cloud(waking, { backend.weather(at) }) { r -> say(r.getOrElse { it.message ?: "I could not get the weather." }) }
             }
         }
     }
@@ -565,7 +581,8 @@ class AppController(
             }
             val message = SosMessage.build(here, liveUrl, hours)
             // WhatsApp cannot be used behind the lock screen, but a call can.
-            if (hub.locked && first != null) hub.callFirst("The phone is locked, so I am calling instead. ")
+            if (hub.locked) hub.callFirst("The phone is locked, so I am calling instead. ")
+            else if (settings.sosMethod == "whatsapp" && !hub.online) hub.callFirst("There is no internet for WhatsApp, so I am calling instead. ")
             else if (settings.sosMethod == "whatsapp") { if (!hub.openWhatsApp(first, message)) hub.callFirst("WhatsApp could not be opened. ") }
             else hub.callFirst("")
         }
@@ -611,6 +628,11 @@ class AppController(
             Command.NextNote -> { if (total == null) total = 0; lookAtNote() }
             Command.NoteTotal -> say(total?.let { "The total is $it rupees." } ?: "You are not counting. Say count money.")
             is Command.CallName -> ensure(arrayOf(Manifest.permission.READ_CONTACTS)) { hub.callByName(c.name) }
+            is Command.Message -> ensure(arrayOf(Manifest.permission.READ_CONTACTS)) { hub.message(c) }
+            Command.HowFar -> {
+                val t = tracker; val at = location.lastKnown()
+                say(if (t == null) "No route is running. Say take me to, and a place." else if (at == null) NO_FIX else t.progress(at))
+            }
             Command.Describe -> describeScene()
             Command.Sos -> { go(Screen.HOME); triggerSos() }
             Command.AddContact -> addContact()
@@ -618,6 +640,8 @@ class AppController(
             Command.OpenSettings -> { go(Screen.SETTINGS); say("Settings are open. A sighted person can help here. You can also say: speak Kannada, faster, slower, or add contact.") }
             is Command.Navigate -> navigateTo(c.destination)
             Command.WhereAmI -> whereAmI()
+            Command.Weather -> weather()
+            Command.LightLevel -> motion.lux { v -> say(v?.let(com.blindnav.core.Light::phrase) ?: "This phone cannot measure light.") }
             Command.WhichWay -> whichWay()
             is Command.Find -> find(c.target)
             Command.WayOut -> wayOut()

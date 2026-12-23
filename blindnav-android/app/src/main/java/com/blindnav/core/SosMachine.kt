@@ -17,7 +17,7 @@ class SosMachine(private val countdownSeconds: Int = 5) {
     fun trigger(): Out {
         if (active) return Out.None
         remaining = countdownSeconds
-        return Out.Say("S O S in $remaining seconds. Say cancel, or press any volume key, to stop.")
+        return Out.Say("S O S in $remaining seconds. Press any volume key to stop.")
     }
 
     fun cancel(): Out {

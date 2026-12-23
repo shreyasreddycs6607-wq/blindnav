@@ -92,7 +92,7 @@ class Alerter(context: Context, private val settings: Settings) : AutoCloseable 
         if (priority.rank < curRank && now < curUntil) return
         val interrupt = priority.rank >= Priority.USER.rank || priority.rank > curRank // directions beat screen reading
         if (!interrupt && tts.isSpeaking) return // ambient/nav chatter is dropped, not queued behind speech
-        setLanguage(tag ?: settings.language)
+        setLanguage(tag ?: com.blindnav.core.Script.languageTag(text)) // our own sentences are English whatever the chosen language
         tts.setSpeechRate(settings.speechRate)
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "u")
         spokeAt = now

@@ -32,6 +32,11 @@ sealed interface Command {
     data object Help : Command
     data object Time : Command
     data object Battery : Command
+    data object Weather : Command
+    data object LightLevel : Command
+    /** exact = false: "7" was said without am or pm. */
+    data class Alarm(val hour: Int, val minute: Int, val exact: Boolean) : Command
+    data class Timer(val seconds: Int) : Command
     data object AddContact : Command
     data object MyContacts : Command
     data object Permissions : Command
@@ -46,6 +51,9 @@ sealed interface Command {
     data object Send : Command
     data object Call : Command
     data class CallName(val name: String) : Command
+    /** text = null: ask for it. Prepared in WhatsApp; only a spoken "send" sends it. */
+    data class Message(val name: String, val text: String?) : Command
+    data object HowFar : Command
     data object ReadScreen : Command
     data object Summarise : Command
     data object Back : Command
@@ -101,6 +109,7 @@ object CommandParser {
         put(Command.NoteTotal, "total", "what is the total", "what's the total", "how much in total", "how much money do i have")
         put(Command.WhereAmI, "where am i", "where am i now", "what is my location", "what's my location", "my location", "what place is this", "tell me where i am")
         put(Command.WhichWay, "which way", "which way now", "which way do i go", "which direction", "am i going the right way", "where should i face", "where do i go")
+        put(Command.HowFar, "how far", "how far is it", "how far now", "how much further", "how much farther", "how far to go", "what's next", "what is next", "next turn", "where is the next turn")
         put(Command.WayOut, "take me out", "take me outside", "get me out", "way out", "find the way out", "find the exit", "find exit", "how do i get out", "help me get out",
             "i want to go out", "i want to go outside", "take me out of the room", "take me out of this room", "exit the room", "leave the room")
         put(Command.RecordWay, "remember the way", "remember this way", "remember my way", "record the way", "record this way", "learn the way", "learn this way")
@@ -123,7 +132,11 @@ object CommandParser {
             "what's on my screen", "what is on my screen", "what's on the screen", "what is on the screen", "where am i on the phone")
         put(Command.Summarise, "summarise", "summarize", "summarise screen", "summarize screen", "summarise the screen", "summarize the screen",
             "summarise this page", "summarize this page", "summarise the page", "summarize the page", "what is this page about", "what's this page about")
-        put(Command.Time, "time", "what time is it", "what's the time", "what is the time", "tell me the time")
+        put(Command.Time, "time", "what time is it", "what's the time", "what is the time", "tell me the time",
+            "date", "what day is it", "what day is it today", "what is the date", "what's the date", "what is the date today", "what's the date today", "what is today's date", "what's today's date", "today's date")
+        put(Command.Weather, "weather", "what's the weather", "what is the weather", "how is the weather", "how's the weather", "what's the weather like", "what is the weather like",
+            "weather today", "what is the weather today", "what's the weather today", "will it rain", "will it rain today", "is it going to rain", "is it raining", "do i need an umbrella")
+        put(Command.LightLevel, "is the light on", "is the light off", "are the lights on", "are the lights off", "is it dark", "is it dark here", "how bright is it", "is it bright", "light level")
         put(Command.Battery, "battery", "battery level", "how much battery", "how much battery is left", "what's my battery")
         put(Command.AddContact, "add contact", "add a contact", "add emergency contact", "add an emergency contact", "add my contact", "save contact")
         put(Command.OpenSettings, "settings", "open settings", "blindnav settings", "open blindnav settings")
@@ -140,6 +153,14 @@ object CommandParser {
     }
 
     private val wake = Regex("^(?:(?:hey|ok|okay|hello) )?(?:blind ?nav|blind now|assistant)\\b[ ,.]*")
+
+    // Without "saying" the whole rest counts as the name, and the text is asked for: guessing where a name ends could send the wrong words.
+    private val message = Regex("^(?:please )?(?:send (?:a |an )?(?:whatsapp )?message to|send (?:a )?whatsapp to|message|whatsapp) (.+?)(?: (?:saying|that says) (.+))?$", RegexOption.IGNORE_CASE)
+    private val asks = Regex("^(?:what|who|whom|whose|when|why|how|which|does|do|did|is|are|was|can you tell|tell me)\\b")
+    private val aboutHere = listOf("this", "these", "here", "in front", "ahead", "around me", "does it say", "call for help", "get help")
+
+    /** "When does the movie start" must not start guidance, nor "what is the emergency number" an S O S. Short or here-and-now questions stay commands. */
+    private fun isQuestion(t: String) = asks.containsMatchIn(t) && !any(t, aboutHere) && (t.split(' ').size > 4 || !any(t, currency))
 
     private fun has(t: String, k: String): Boolean =
         if (k.all { it.code < 128 }) Regex("(?<![a-z])" + Regex.escape(k) + "(?![a-z])").containsMatchIn(t) else t.contains(k)
@@ -159,6 +180,10 @@ object CommandParser {
         if (stripped != t) return if (stripped.isEmpty()) Command.Help else parse(raw.trim().takeLast(raw.trim().length - (t.length - stripped.length)))
         // Dictation: whatever follows "type" is text, not a command.
         after(raw, t, type)?.let { return Command.Type(it) }
+        Clock.parse(t)?.let { return it }
+        message.find(raw.trim().trimEnd('.', '!'))?.let { m -> return Command.Message(m.groupValues[1].trim(), m.groupValues[2].trim().ifEmpty { null }) }
+        if (has(t, "weather") && t.split(' ').size <= 8 && !has(t, "in")) return Command.Weather // "in Delhi" is a free question
+        if (isQuestion(t)) return Command.Ask(raw.trim())
         // safety first; "cancel" / "cancel sos" must beat both "stop" and "sos"
         if (any(t, cancel)) return Command.CancelSos
         if (any(t, sos)) return Command.Sos
@@ -197,10 +222,20 @@ object CommandParser {
             is Command.Type, is Command.Navigate, is Command.WebSearch -> c.takeIf { words <= 25 }
             is Command.Find, is Command.SavePlace, is Command.SaveWay -> c.takeIf { words <= 8 }
             is Command.CallName -> c.takeIf { words <= 3 }
+            is Command.Message -> c.takeIf { words <= 6 || it.text != null && words <= 30 }
             is Command.OpenApp, is Command.Tap -> c.takeIf { words <= 6 }
+            is Command.Alarm, is Command.Timer -> c.takeIf { words <= 10 }
             else -> c.takeIf { words <= 4 }
         }
     }
+
+    /** Letters of a script other than Latin: the request was spoken in Hindi, Kannada, Telugu... */
+    fun foreign(raw: String) = raw.any { it.isLetter() && it.code > 0x24F }
+
+    /** A machine translation of a request. Never "send" or "type": those act on the exact words of the user only. */
+    fun fromTranslation(english: String): Command? =
+        if (english.isBlank() || english.length > 300) null
+        else parse(english.trim().replace(Regex("^the (?:translation|user is asking)(?: is)?:? ", RegexOption.IGNORE_CASE), "").trim('"', '\'')) .takeIf { it != Command.Send && it !is Command.Type && it != Command.Repeat }
 
     private val seeing = listOf("see", "look", "looking", "this", "that", "these", "colour", "color", "wearing", "holding", "front", "ahead", "here", "there",
         "room", "picture", "photo", "camera", "behind", "left", "right")

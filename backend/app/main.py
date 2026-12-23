@@ -380,7 +380,7 @@ async def _get_json(url: str, **params):
         return r.json()
     except Exception as e:  # host and status only: the URL holds the user's position
         print(f"Map service {httpx.URL(url).host} failed: {getattr(getattr(e, 'response', None), 'status_code', type(e).__name__)}", flush=True)
-        raise ApiError(502, "upstream_failed", "Place search service failed.")
+        raise ApiError(502, "upstream_failed", "The online map or weather service did not answer.")
 
 
 def _gkey() -> str | None:
@@ -448,6 +448,31 @@ async def nav_where(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-18
     if not name:
         raise ApiError(404, "not_found", "The map has no address for this place.")
     return {"address": name}
+
+
+def _sky(code: int) -> str:
+    """WMO weather codes, as short words."""
+    for top, word in ((0, "clear"), (2, "partly cloudy"), (3, "cloudy"), (48, "foggy"), (57, "drizzling"), (67, "raining"),
+                      (77, "snowing"), (82, "raining in showers"), (86, "snowing in showers"), (99, "stormy with thunder")):
+        if code <= top:
+            return word
+    return "unclear"
+
+
+@app.get("/v1/weather")
+async def weather(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180), dev: str = Depends(device)):
+    d = await _get_json(os.environ.get("WEATHER_URL", "https://api.open-meteo.com").rstrip("/") + "/v1/forecast",
+                        latitude=round(lat, 2), longitude=round(lon, 2), timezone="auto", forecast_days=1,
+                        current="temperature_2m,apparent_temperature,weather_code",
+                        daily="temperature_2m_max,temperature_2m_min,precipitation_probability_max")
+    try:
+        now, day = d["current"], d["daily"]
+        text = (f"It is {round(now['temperature_2m'])} degrees and {_sky(now['weather_code'])}, and feels like {round(now['apparent_temperature'])}. "
+                f"Today between {round(day['temperature_2m_min'][0])} and {round(day['temperature_2m_max'][0])} degrees")
+        rain = day["precipitation_probability_max"][0]
+    except (KeyError, IndexError, TypeError):
+        raise ApiError(502, "upstream_failed", "The weather service gave no answer.")
+    return {"text": text + (f", with a {rain} percent chance of rain." if rain is not None else ".")}
 
 
 def decode_polyline6(s: str) -> list[list[float]]:
