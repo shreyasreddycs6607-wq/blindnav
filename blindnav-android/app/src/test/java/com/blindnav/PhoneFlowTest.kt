@@ -274,4 +274,13 @@ class PhoneFlowTest {
             """{"current":{"temperature_2m":24.4,"apparent_temperature":25.6,"weather_code":61},"daily":{"temperature_2m_max":[28.1],"temperature_2m_min":[18.7],"precipitation_probability_max":[70]}}"""))
         assertNull(weatherText("{}"))
     }
+
+    /** route.json is a real reply for India Gate, New Delhi. */
+    @Test fun phoneReadsTheRouteServicesReply() {
+        val (r, metres) = valhallaRoute(javaClass.getResource("/route.json")!!.readText())!!
+        assertEquals(1218, metres); assertEquals(8, r.steps.size)
+        val start = com.blindnav.core.LatLon(28.6129, 77.2295); val end = com.blindnav.core.LatLon(28.6143, 77.2190)
+        assertTrue(com.blindnav.core.Geo.distanceM(r.path.first(), start) < 60); assertTrue(com.blindnav.core.Geo.distanceM(r.path.last(), end) < 60)
+        assertNull(valhallaRoute("{}"))
+    }
 }

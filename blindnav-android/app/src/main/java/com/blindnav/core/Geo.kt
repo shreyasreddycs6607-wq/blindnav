@@ -22,6 +22,19 @@ object Geo {
         return 2 * R * asin(min(1.0, sqrt(h)))
     }
 
+    /** Google's encoded polyline format; Valhalla uses it with six decimals (1e6). */
+    fun decodePolyline(s: String, factor: Double): List<LatLon> {
+        val out = mutableListOf<LatLon>()
+        var i = 0; var lat = 0; var lon = 0
+        fun next(): Int {
+            var shift = 0; var v = 0
+            do { val b = s[i++].code - 63; v = v or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20)
+            return if (v and 1 != 0) (v shr 1).inv() else v shr 1
+        }
+        while (i < s.length) { lat += next(); lon += next(); out += LatLon(lat / factor, lon / factor) }
+        return out
+    }
+
     /** Initial bearing a -> b in degrees 0..360. */
     fun bearing(a: LatLon, b: LatLon): Double {
         val y = sin(rad(b.lon - a.lon)) * cos(rad(b.lat))

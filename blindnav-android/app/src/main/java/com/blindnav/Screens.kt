@@ -220,7 +220,7 @@ private fun PrivacyUi(c: AppController) {
     @Suppress("UNUSED_EXPRESSION") refresh
     Note("Obstacle detection runs on this phone and never sends pictures anywhere.")
     Note("Describe, ask, navigation and Kannada or Telugu reading send a photo or text to the BlindNav server only when you use them, and only if cloud features are on.")
-    Note("Weather asks Open-Meteo directly from this phone, with your position rounded to about a kilometre. If the server cannot look up a place, the phone's own map service, usually Google's, does.")
+    Note("Weather asks Open-Meteo directly from this phone, with your position rounded to about a kilometre. If the server cannot look up a place, the phone's own map service, usually Google's, does. If it cannot plan a walk, the phone sends start and destination directly to the OpenStreetMap route service.")
     Note("The server forwards photos to an AI provider. Do not photograph documents with private details such as bank or identity numbers.")
     Note("Ultimate Assistant reads the screen on the phone itself. Screen text is sent to the server only when you say summarise or ask a question over another app. Passwords are never read. While it is on, the microphone listens all the time through the phone's own speech service, which may use the internet.")
     Note("After an S O S, your position is sent to your server every 15 seconds. Anyone who has the share link can see where you are until it expires or you stop sharing. The link is sent only to your emergency contact.")

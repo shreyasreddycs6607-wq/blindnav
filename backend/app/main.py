@@ -525,7 +525,8 @@ async def _osm_route(req: RouteReq) -> dict:
         shape = decode_polyline6(leg["shape"])
         steps = [{"instruction": m["instruction"], "distance_m": round(m.get("length", 0) * 1000),
                   "lat": shape[m["begin_shape_index"]][0], "lon": shape[m["begin_shape_index"]][1]} for m in leg["maneuvers"]]
-    except Exception:
+    except Exception as e:
+        print(f"Route service failed: {getattr(getattr(e, 'response', None), 'status_code', type(e).__name__)}", flush=True)
         raise ApiError(502, "upstream_failed", "Routing service failed or found no walking route.")
     return {"distance_m": round(trip["summary"]["length"] * 1000), "duration_s": round(trip["summary"]["time"]),
             "steps": steps, "path": shape, "source": "osm", "note": NAV_NOTE}

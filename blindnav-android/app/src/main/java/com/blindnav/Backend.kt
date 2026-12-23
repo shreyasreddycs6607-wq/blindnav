@@ -145,8 +145,21 @@ class Backend(private val s: Settings) {
 
     fun where(at: LatLon): String = http("GET", "/v1/nav/where?lat=${at.lat}&lon=${at.lon}").getString("address")
 
-    /** Returns the route plus its length in metres. */
-    fun route(from: LatLon, to: LatLon): Pair<Route, Int> {
+    /** Returns the route plus its length in metres. If the free route service refuses our server's shared address, the phone asks it directly. */
+    fun route(from: LatLon, to: LatLon): Pair<Route, Int> = try { serverRoute(from, to) } catch (e: BackendException) {
+        runCatching { directRoute(from, to) }.getOrNull() ?: throw e
+    }
+
+    private fun directRoute(from: LatLon, to: LatLon): Pair<Route, Int>? {
+        val at = { p: LatLon -> JSONObject().put("lat", p.lat).put("lon", p.lon) }
+        val c = URL("https://valhalla1.openstreetmap.de/route").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.connectTimeout = 10_000; c.readTimeout = 20_000; c.doOutput = true
+        c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("User-Agent", "BlindNav/" + BuildConfig.VERSION_NAME)
+        c.outputStream.use { it.write(JSONObject().put("locations", JSONArray(listOf(at(from), at(to)))).put("costing", "pedestrian").toString().toByteArray()) }
+        return if (c.responseCode == 200) valhallaRoute(c.inputStream.bufferedReader().readText()) else null
+    }
+
+    private fun serverRoute(from: LatLon, to: LatLon): Pair<Route, Int> {
         val j = http("POST", "/v1/nav/route", JSONObject()
             .put("from", JSONObject().put("lat", from.lat).put("lon", from.lon))
             .put("to", JSONObject().put("lat", to.lat).put("lon", to.lon)))
@@ -179,6 +192,16 @@ class Backend(private val s: Settings) {
         return (0 until sent.length()).map { sent.getString(it) }
     }
 }
+
+/** Null if the reply is not what we expect. */
+internal fun valhallaRoute(json: String): Pair<Route, Int>? = runCatching {
+    val trip = JSONObject(json).getJSONObject("trip")
+    val leg = trip.getJSONArray("legs").getJSONObject(0)
+    val path = com.blindnav.core.Geo.decodePolyline(leg.getString("shape"), 1e6)
+    val m = leg.getJSONArray("maneuvers")
+    Route((0 until m.length()).map { m.getJSONObject(it) }.map { Step(it.getString("instruction"), path[it.getInt("begin_shape_index")]) }, path) to
+        Math.round(trip.getJSONObject("summary").getDouble("length") * 1000).toInt()
+}.getOrNull()
 
 /** Null if the reply is not what we expect. */
 internal fun weatherText(json: String): String? = runCatching {
