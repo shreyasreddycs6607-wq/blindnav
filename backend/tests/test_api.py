@@ -336,15 +336,3 @@ def test_where_falls_back_and_logs_no_position(capsys):
     assert "nominatim.openstreetmap.org failed: 403" in out and "28.6" not in out
     r = logging.LogRecord("uvicorn.access", 20, "", 0, '%s - "%s %s HTTP/%s" %d', ("1.2.3.4:5", "GET", "/v1/nav/where?lat=28.6", "1.1", 200), None)
     assert _hide_query(r) and r.getMessage() == '1.2.3.4:5 - "GET /v1/nav/where HTTP/1.1" 200'
-
-
-def test_weather_in_words():
-    seen = []
-    ok = {"current": {"temperature_2m": 24.4, "apparent_temperature": 25.6, "weather_code": 61},
-          "daily": {"temperature_2m_max": [28.1], "temperature_2m_min": [18.7], "precipitation_probability_max": [70]}}
-    fake(lambda req: seen.append(str(req.url)) or httpx.Response(200, json=ok))
-    assert client.get("/v1/weather?lat=12.971599&lon=77.594566", headers=auth()).json()["text"] == \
-        "It is 24 degrees and raining, and feels like 26. Today between 19 and 28 degrees, with a 70 percent chance of rain."
-    assert "12.97&" in seen[0]  # the exact position is not passed on
-    fake(lambda req: httpx.Response(200, json={}))
-    assert client.get("/v1/weather?lat=1&lon=1", headers=auth()).status_code == 502

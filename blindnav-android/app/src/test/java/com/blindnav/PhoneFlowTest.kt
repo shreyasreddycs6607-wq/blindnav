@@ -268,4 +268,10 @@ class PhoneFlowTest {
         assertTrue(app.hub.status, app.hub.awaitingSend); idle(30); assertTrue(send.isEmpty())
         app.hub.handle(Command.CancelSos); assertFalse(app.hub.awaitingSend); idle(60); assertTrue(send.isEmpty())
     }
+
+    @Test fun weatherInWords() {
+        assertEquals("It is 24 degrees and raining, and feels like 26. Today between 19 and 28 degrees, with a 70 percent chance of rain.", weatherText(
+            """{"current":{"temperature_2m":24.4,"apparent_temperature":25.6,"weather_code":61},"daily":{"temperature_2m_max":[28.1],"temperature_2m_min":[18.7],"precipitation_probability_max":[70]}}"""))
+        assertNull(weatherText("{}"))
+    }
 }

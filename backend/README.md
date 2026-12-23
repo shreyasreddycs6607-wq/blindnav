@@ -6,7 +6,7 @@ Advisory cloud features only: scene description, questions, Kannada/Telugu OCR, 
 ## Run
 ```
 pip install -r requirements.txt
-python -m pytest -q                       # 26 tests, no network or keys needed
+python -m pytest -q                       # 25 tests, no network or keys needed
 set GEMINI_API_KEY=...                     # from Google AI Studio; keep keys in this server's environment, never in the app or in chat
 set GOOGLE_MAPS_API_KEY=...                # optional; also ANTHROPIC_API_KEY / OPENAI_API_KEY as fallbacks
 set BLINDNAV_SECRET=some-long-random-string
@@ -31,7 +31,7 @@ Point the app's Settings > Server address at `http://<this-pc-ip>:8000` (phone a
 
 ## Endpoints
 `GET /v1/health`, `POST /v1/auth/register`, `POST /v1/vision/scene`, `POST /v1/vision/ask`, `POST /v1/ocr/read`,
-`POST /v1/assistant/chat`, `GET /v1/nav/search`, `GET /v1/nav/where`, `GET /v1/weather` (Open-Meteo, free for non-commercial use), `POST /v1/nav/route`, `POST /v1/emergency/notify`,
+`POST /v1/assistant/chat`, `GET /v1/nav/search`, `GET /v1/nav/where`, `POST /v1/nav/route`, `POST /v1/emergency/notify`,
 and live location sharing: `POST /v1/track/start`, `POST /v1/track/{id}/update`, `POST /v1/track/{id}/stop`,
 `GET /v1/track/{id}` (public JSON) and `GET /t/{id}` (the page a contact opens, refreshes every 10 s).
 

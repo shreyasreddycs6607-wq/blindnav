@@ -27,6 +27,12 @@ object Light {
     }
 }
 
+object Sky {
+    /** WMO weather codes, as short words. */
+    fun word(code: Int) = listOf(0 to "clear", 2 to "partly cloudy", 3 to "cloudy", 48 to "foggy", 57 to "drizzling", 67 to "raining",
+        77 to "snowing", 82 to "raining in showers", 86 to "snowing in showers", 99 to "stormy with thunder").firstOrNull { code <= it.first }?.second ?: "unclear"
+}
+
 /** "set an alarm for 6 30 am", "timer 10 minutes". */
 object Clock {
     private val alarm = Regex("^(?:please )?(?:set |put )?(?:an? |the |my )?(?:alarm|wake me(?: up)?)(?: for| at)? (\\d{1,2})(?:[:. ](\\d{2}))?(?: ?o'?clock)?(?: ?([ap])\\.? ?m)?(?: (?:in the )?(morning|afternoon|evening|night))?$")

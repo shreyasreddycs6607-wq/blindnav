@@ -127,8 +127,21 @@ class Backend(private val s: Settings) {
         return (0 until arr.length()).map { arr.getJSONObject(it).let { o -> Place(o.getString("name"), LatLon(o.getDouble("lat"), o.getDouble("lon"))) } }
     }
 
-    /** Rounded to about a kilometre: the weather needs no more. */
-    fun weather(at: LatLon): String = http("GET", "/v1/weather?lat=%.2f&lon=%.2f".format(java.util.Locale.US, at.lat, at.lon)).getString("text")
+    /**
+     * Straight from the phone: Open-Meteo's free allowance is per internet address, and our server shares its address with strangers.
+     * The position is rounded to about a kilometre; the weather needs no more.
+     */
+    fun weather(at: LatLon): String {
+        val c = URL(("https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&timezone=auto&forecast_days=1" +
+            "&current=temperature_2m,apparent_temperature,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max")
+            .format(java.util.Locale.US, at.lat, at.lon)).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        val text = try {
+            if (c.responseCode != 200) throw BackendException("The weather service did not answer. Try again later.")
+            c.inputStream.bufferedReader().readText()
+        } catch (e: IOException) { throw BackendException(CloudError.network(e)) }
+        return weatherText(text) ?: throw BackendException("The weather service gave an answer I do not understand.")
+    }
 
     fun where(at: LatLon): String = http("GET", "/v1/nav/where?lat=${at.lat}&lon=${at.lon}").getString("address")
 
@@ -166,3 +179,13 @@ class Backend(private val s: Settings) {
         return (0 until sent.length()).map { sent.getString(it) }
     }
 }
+
+/** Null if the reply is not what we expect. */
+internal fun weatherText(json: String): String? = runCatching {
+    val now = JSONObject(json).getJSONObject("current"); val day = JSONObject(json).getJSONObject("daily")
+    fun d(o: JSONObject, k: String) = Math.round(o.getDouble(k))
+    fun first(k: String) = Math.round(day.getJSONArray(k).getDouble(0))
+    val rain = day.getJSONArray("precipitation_probability_max").optInt(0, -1)
+    "It is ${d(now, "temperature_2m")} degrees and ${com.blindnav.core.Sky.word(now.getInt("weather_code"))}, and feels like ${d(now, "apparent_temperature")}. " +
+        "Today between ${first("temperature_2m_min")} and ${first("temperature_2m_max")} degrees" + if (rain >= 0) ", with a $rain percent chance of rain." else "."
+}.getOrNull()

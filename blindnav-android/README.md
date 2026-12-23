@@ -43,8 +43,8 @@ The screens follow the BlindNav design canvas (obsidian, emerald, gold, titanium
 | Speech priority | SOS > hazard > your request > navigation > ambient; lower never cuts off higher | No |
 
 ## Tests
-`gradlew.bat :app:testDebugUnitTest`: 64 tests, all pass. 43 cover plain logic; 21 (`PhoneFlowTest`) run the app on a simulated Android: SOS opening WhatsApp, voice send, no-contact and no-WhatsApp cases, passwords never read, notifications. The home screen is drawn to `app/build/home.png`.
-Backend: `python -m pytest -q` in `../backend`: 26 tests, all pass (AI, maps and SMS providers are mocked).
+`gradlew.bat :app:testDebugUnitTest`: 65 tests, all pass. 43 cover plain logic; 22 (`PhoneFlowTest`) run the app on a simulated Android: SOS opening WhatsApp, voice send, no-contact and no-WhatsApp cases, passwords never read, notifications. The home screen is drawn to `app/build/home.png`.
+Backend: `python -m pytest -q` in `../backend`: 25 tests, all pass (AI, maps and SMS providers are mocked).
 **Not tested:** anything that needs a phone, camera, microphone, GPS, speech engine, or the real AI/SMS/routing services.
 
 ## Not done, and known problems
