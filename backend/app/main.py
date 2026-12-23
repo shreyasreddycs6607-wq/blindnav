@@ -8,6 +8,7 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -22,6 +23,16 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 app = FastAPI(title="BlindNav API", version="0.1")
+
+
+def _hide_query(r: logging.LogRecord) -> bool:
+    """Request logs must not keep positions or search words, which are in the query string."""
+    if isinstance(r.args, tuple) and len(r.args) == 5:
+        r.args = (*r.args[:2], str(r.args[2]).split("?")[0], *r.args[3:])
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_hide_query)
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 TOKEN_TTL_S = 30 * 24 * 3600
@@ -367,7 +378,8 @@ async def _get_json(url: str, **params):
             r = await c.get(url, params=params, headers={"User-Agent": "BlindNav/0.1"})
         r.raise_for_status()
         return r.json()
-    except Exception:
+    except Exception as e:  # host and status only: the URL holds the user's position
+        print(f"Map service {httpx.URL(url).host} failed: {getattr(getattr(e, 'response', None), 'status_code', type(e).__name__)}", flush=True)
         raise ApiError(502, "upstream_failed", "Place search service failed.")
 
 
@@ -425,11 +437,17 @@ async def _nominatim_search(q: str, lat: float | None, lon: float | None) -> lis
 
 @app.get("/v1/nav/where")
 async def nav_where(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180), dev: str = Depends(device)):
-    d = await _get_json(os.environ.get("NOMINATIM_URL", "https://nominatim.openstreetmap.org").rstrip("/") + "/reverse",
-                        lat=lat, lon=lon, format="jsonv2", zoom=18)
-    if not d.get("display_name"):
+    try:
+        d = await _get_json(os.environ.get("NOMINATIM_URL", "https://nominatim.openstreetmap.org").rstrip("/") + "/reverse",
+                            lat=lat, lon=lon, format="jsonv2", zoom=18)
+        name = ", ".join(d.get("display_name", "").split(", ")[:4])
+    except ApiError:  # both public servers refuse some cloud hosts; try the other one
+        d = await _get_json(os.environ.get("PHOTON_URL", "https://photon.komoot.io").rstrip("/") + "/reverse", lat=lat, lon=lon)
+        p = (d.get("features") or [{}])[0].get("properties", {})
+        name = ", ".join(x for x in (p.get("name"), p.get("street"), p.get("locality") or p.get("district"), p.get("city")) if x)
+    if not name:
         raise ApiError(404, "not_found", "The map has no address for this place.")
-    return {"address": ", ".join(d["display_name"].split(", ")[:4])}
+    return {"address": name}
 
 
 def decode_polyline6(s: str) -> list[list[float]]:

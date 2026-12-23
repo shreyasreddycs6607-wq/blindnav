@@ -117,6 +117,7 @@ class Alerter(context: Context, private val settings: Settings) : AutoCloseable 
     fun repeatLast() { if (last.isNotEmpty()) say(last) }
 
     fun stop() {
+        pending.clear()
         if (ready) tts.stop()
         spokeAt = 0
         curRank = -1

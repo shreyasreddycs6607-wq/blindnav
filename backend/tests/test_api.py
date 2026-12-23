@@ -324,3 +324,15 @@ def test_where_gives_short_address():
     fake(lambda req: httpx.Response(200, json={"error": "Unable to geocode"}))
     assert client.get("/v1/nav/where?lat=0&lon=0", headers=auth()).status_code == 404
     assert client.get("/v1/nav/where?lat=99&lon=0", headers=auth()).status_code == 400
+
+
+def test_where_falls_back_and_logs_no_position(capsys):
+    import logging
+    from app.main import _hide_query
+    fake(lambda req: httpx.Response(403) if "nominatim" in req.url.host else httpx.Response(200, json={"features": [
+        {"properties": {"name": "India Gate", "street": "Shahjahan Road", "city": "New Delhi"}}]}))
+    assert client.get("/v1/nav/where?lat=28.6129&lon=77.2295", headers=auth()).json()["address"] == "India Gate, Shahjahan Road, New Delhi"
+    out = capsys.readouterr().out
+    assert "nominatim.openstreetmap.org failed: 403" in out and "28.6" not in out
+    r = logging.LogRecord("uvicorn.access", 20, "", 0, '%s - "%s %s HTTP/%s" %d', ("1.2.3.4:5", "GET", "/v1/nav/where?lat=28.6", "1.1", 200), None)
+    assert _hide_query(r) and r.getMessage() == '1.2.3.4:5 - "GET /v1/nav/where HTTP/1.1" 200'

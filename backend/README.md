@@ -6,7 +6,7 @@ Advisory cloud features only: scene description, questions, Kannada/Telugu OCR, 
 ## Run
 ```
 pip install -r requirements.txt
-python -m pytest -q                       # 24 tests, no network or keys needed
+python -m pytest -q                       # 25 tests, no network or keys needed
 set GEMINI_API_KEY=...                     # from Google AI Studio; keep keys in this server's environment, never in the app or in chat
 set GOOGLE_MAPS_API_KEY=...                # optional; also ANTHROPIC_API_KEY / OPENAI_API_KEY as fallbacks
 set BLINDNAV_SECRET=some-long-random-string

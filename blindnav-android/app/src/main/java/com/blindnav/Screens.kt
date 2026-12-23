@@ -136,13 +136,13 @@ private fun Home(c: AppController) {
         Column(
             Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp)).background(Bn.Card)
                 .border(1.5.dp, if (hub.listening) Bn.Neon else Bn.Line, RoundedCornerShape(28.dp))
-                .clickable(role = Role.Button, onClickLabel = "Speak a command") { hub.listenNow() }.padding(18.dp),
+                .clickable(role = Role.Button, onClickLabel = if (hub.listening) "Switch the microphone off" else "Switch the microphone on") { hub.toggleMic() }.padding(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly,
         ) {
             Pill(when { c.liveOn && c.navOn -> "Guidance and navigation on"; c.liveOn -> "Guidance on"; c.navOn -> "Navigation on"; else -> "Ready" }, dot = if (c.liveOn || c.navOn) Bn.Neon else Bn.Ti)
             Emblem(190.dp, description = "")
-            Text(if (hub.listening) "Listening" else "Tap and speak", color = Bn.Tx, fontFamily = BnFont.Inter, fontWeight = FontWeight.Bold, fontSize = 28.sp)
-            Text(hub.status.ifEmpty { "Say help to hear what I can do." }, color = Bn.Tx2, fontFamily = BnFont.Inter, fontSize = 17.sp,
+            Text(if (hub.listening) "Listening. Tap to stop" else "Tap to talk", color = Bn.Tx, fontFamily = BnFont.Inter, fontWeight = FontWeight.Bold, fontSize = 28.sp)
+            Text(hub.status.ifEmpty { "Tap, then say help to hear what I can do." }, color = Bn.Tx2, fontFamily = BnFont.Inter, fontSize = 17.sp,
                 textAlign = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis)
         }
         Row(

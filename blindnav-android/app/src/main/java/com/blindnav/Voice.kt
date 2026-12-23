@@ -28,7 +28,7 @@ class VoiceInput(private val ctx: Context, private val settings: Settings, priva
      * quiet = background listening: no beep, and the recogniser's own start sound is muted, otherwise it would chirp every few seconds.
      * onError gets a sentence to speak and whether it is just silence (normal when nobody is talking).
      */
-    fun listen(quiet: Boolean = false, onText: (String) -> Unit, onError: (String, Boolean) -> Unit) {
+    fun listen(quiet: Boolean = false, offline: Boolean = quiet, onText: (String) -> Unit, onError: (String, Boolean) -> Unit) {
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { onError("Speech recognition is not available on this phone.", false); return }
         cancel()
         val r = SpeechRecognizer.createSpeechRecognizer(ctx)
@@ -64,7 +64,7 @@ class VoiceInput(private val ctx: Context, private val settings: Settings, priva
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, settings.language)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            if (quiet) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            if (offline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         })
         // Some phones never call back when the microphone is taken. Do not wait for ever.
         timeout = Runnable { if (rec === r) { cancel(); onError("I did not hear anything.", true) } }.also { main.postDelayed(it, 20_000) }

@@ -83,9 +83,9 @@ class AppController(
             ensureMic {
                 val place = ContextCompat.checkSelfPermission(act, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 say("BlindNav ready. " + when {
-                    settings.contacts.isEmpty() -> "No emergency contact is saved. Say add contact."
-                    !place -> "S O S cannot tell where you are, because location is not allowed. Say allow permissions."
-                    else -> "Say a command, or say help."
+                    settings.contacts.isEmpty() -> "No emergency contact is saved. Press the middle of the screen and say add contact."
+                    !place -> "S O S cannot tell where you are, because location is not allowed. Press the middle of the screen and say allow permissions."
+                    else -> "Press the middle of the screen to talk, and again to stop."
                 })
             }
             return
@@ -106,7 +106,7 @@ class AppController(
         askPermission(all.toTypedArray()) {
             settings.welcomed = true
             if (settings.cloudEnabled) say("Thank you. Photos and questions you ask about go to an online A I. Say turn off cloud to stop that.")
-            hub.afterSpeech { if (settings.contacts.isEmpty()) addContact() else say("Ready. Say help to hear what I can do.") }
+            hub.afterSpeech { if (settings.contacts.isEmpty()) addContact() else say("Ready. Press the middle of the screen to talk, and again to stop. Say help to hear what I can do.") }
         }
     }
 
@@ -324,6 +324,8 @@ class AppController(
         hub.afterSpeech { look(target, id, LOOKS) }
     }
 
+    fun stopLooking() { seeking = 0 }
+
     private fun look(target: String, id: Int, left: Int) {
         if (seeking != id) return
         withFrame { f ->
@@ -413,7 +415,7 @@ class AppController(
             val near = settings.places.minByOrNull { Geo.distanceM(f.pos, it.value) }?.takeIf { Geo.distanceM(f.pos, it.value) <= maxOf(50f, f.accuracyM) }?.key
             val here = near?.let { "You are at or near $it. " }.orEmpty()
             if (!cloudReady()) { say(here.ifEmpty { "I have your position, but naming the street needs internet. Say: turn on cloud. " } + about(f)); return@now }
-            Bg.cloud(waking, { backend.where(f.pos) }) { r ->
+            Bg.cloud(waking, { withMaps({ backend.where(f.pos) }) { hereLocation.address(f.pos) } }) { r ->
                 say(here + r.fold({ "The address is $it. ${about(f)}" }, { it.message ?: "I could not look up the address." }))
             }
         }
@@ -439,7 +441,7 @@ class AppController(
             stopNavigation(silent = true)
             if (place != null) { say("Planning the way to $name."); startFromHere(place); return@ensurePlace }
             say("Searching for $name.")
-            Bg.cloud(waking, { backend.search(name, location.lastKnown()) }) { r ->
+            Bg.cloud(waking, { location.lastKnown().let { near -> withMaps({ backend.search(name, near) }) { hereLocation.search(name, near) } } }) { r ->
                 r.onFailure { say(it.message ?: "Search failed.") }
                 r.onSuccess { list ->
                     val p = list.firstOrNull() ?: return@onSuccess say("I could not find $name.")
@@ -449,6 +451,10 @@ class AppController(
             }
         }
     }
+
+    /** The free map service often refuses our server's address. Then the phone's own geocoder (Google's on most phones) answers. */
+    private fun <T : Any> withMaps(server: () -> T, phone: () -> T?): T =
+        runCatching(server).let { r -> r.getOrNull()?.takeIf { it != emptyList<Place>() } ?: runCatching(phone).getOrNull() ?: r.getOrThrow() }
 
     private fun startFromHere(to: LatLon) = hereLocation.now(20_000) { f -> if (f == null) say(NO_FIX) else planRoute(f, to) }
 

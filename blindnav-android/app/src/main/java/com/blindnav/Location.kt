@@ -13,6 +13,7 @@ import com.blindnav.core.LatLon
 
 /** Plain LocationManager, no Play Services. Callers must hold ACCESS_FINE_LOCATION. */
 class LocationProvider(ctx: Context) {
+    private val app = ctx.applicationContext
     private val lm = ctx.getSystemService(LocationManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private var listener: LocationListener? = null
@@ -55,6 +56,21 @@ class LocationProvider(ctx: Context) {
         start(network = true) { f -> if (best == null || f.accuracyM < best!!.accuracyM) best = f; if (f.accuracyM <= 20) finish() }
         main.postDelayed(::finish, timeoutMs)
     }
+
+    private val geocoder by lazy { android.location.Geocoder(app, java.util.Locale.ENGLISH) }
+
+    /** Blocking: call off the main thread. Null = the phone does not know. */
+    @Suppress("DEPRECATION")
+    fun address(at: LatLon): String? =
+        geocoder.getFromLocation(at.lat, at.lon, 1)?.firstOrNull()?.getAddressLine(0)?.split(", ")?.take(4)?.joinToString(", ")
+
+    /** Blocking. Within about 25 km only when a position is known: a namesake in another city is worse than no answer. */
+    @Suppress("DEPRECATION")
+    fun search(q: String, near: LatLon?): List<Place>? =
+        (if (near == null) geocoder.getFromLocationName(q, 5)
+        else geocoder.getFromLocationName(q, 5, near.lat - 0.25, near.lon - 0.25, near.lat + 0.25, near.lon + 0.25))
+            ?.map { Place(it.getAddressLine(0) ?: q, LatLon(it.latitude, it.longitude)) }
+            ?.sortedBy { p -> near?.let { com.blindnav.core.Geo.distanceM(it, p.pos) } ?: 0.0 }?.takeIf { it.isNotEmpty() }
 
     fun stop() {
         listener?.let { lm.removeUpdates(it) }

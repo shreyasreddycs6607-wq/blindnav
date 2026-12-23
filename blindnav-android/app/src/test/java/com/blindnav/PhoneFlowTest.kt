@@ -233,4 +233,23 @@ class PhoneFlowTest {
         a.pause().stop().restart().start().resume(); idle(3)
         assertTrue(shadowOf(a.get()).lastRequestedPermission.requestedPermissions.contains(android.Manifest.permission.ACCESS_FINE_LOCATION))
     }
+
+    @Test fun talkButtonIsAPlainSwitch() {
+        shadowOf(app as Application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        shadowOf(app.packageManager).addResolveInfoForIntent(Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+            android.content.pm.ResolveInfo().apply { serviceInfo = android.content.pm.ServiceInfo().apply { packageName = "x"; name = "y" } })
+        val a = screen(); val hub = app.hub
+        idle(5)
+        assertFalse("must not listen by itself", hub.voice.active || hub.listening)
+        hub.toggleMic(); idle(3)
+        assertTrue("one press starts it", hub.voice.active && hub.listening)
+        hub.toggleMic()
+        repeat(20) { idle(1); assertFalse("off stays off", hub.voice.active || hub.listening) }
+        hub.ask(null) { }; idle(1)
+        assertTrue(hub.listening)
+        hub.toggleMic(); idle(5)
+        assertFalse("a press also ends a question", hub.voice.active || hub.listening)
+        hub.toggleMic(); idle(1); a.pause().stop(); idle(2)
+        assertFalse("leaving the app switches it off", hub.voice.active || hub.micOn)
+    }
 }

@@ -38,12 +38,17 @@ class Hub(private val app: BlindNavApp) {
     val voice by lazy { VoiceInput(app, s, app.alerter) }
 
     var status by mutableStateOf("")
+    /** The talk button: on until pressed again. Nothing but the user (or the Ultimate Assistant switch) turns it on. */
+    var micOn by mutableStateOf(app.settings.ultimate)
+        private set
+    /** For the screen: the switch is on, or the phone has asked a question. Steady, unlike the recogniser itself. */
     var listening by mutableStateOf(false)
         private set
     var ultimate by mutableStateOf(app.settings.ultimate)
         private set
     var controller: AppController? = null
     var visible = false
+        set(v) { field = v; if (!v && !ultimate) micOn = false } // leaving the app switches the microphone off
     private var pending: Command? = null
     var service: AssistantService? = null
         set(v) { field = v; connected = v != null }
@@ -62,7 +67,7 @@ class Hub(private val app: BlindNavApp) {
     var lastSpeakingMs = 0L
         private set
 
-    // ---------- always-listening loop ----------
+    // ---------- listening loop ----------
     private val poll = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
@@ -73,7 +78,7 @@ class Hub(private val app: BlindNavApp) {
                 if (!shouldListen()) { if (voice.active) voice.cancel() }
                 else if (!voice.active && now >= retryAt && now - lastSpeakingMs > 250) background()
             }
-            listening = voice.active
+            listening = micOn || asking != 0
             main.postDelayed(this, 300)
         }
     }
@@ -83,15 +88,19 @@ class Hub(private val app: BlindNavApp) {
     private fun mic() = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun shouldListen(): Boolean {
-        val everywhere = service != null && (ultimate || awaitingSend)
-        return (visible || everywhere) && mic() &&
+        // An S O S must be stoppable and sendable by voice without finding the button first.
+        val wanted = micOn && (visible || (ultimate && service != null)) || awaitingSend && service != null || controller?.sosCounting == true
+        return wanted && mic() &&
             app.getSystemService(PowerManager::class.java).isInteractive &&
             app.getSystemService(AudioManager::class.java).mode == AudioManager.MODE_NORMAL // never during a phone call
     }
 
-    private fun background() = voice.listen(quiet = true, onText = { t ->
+    /** The button was pressed for this, so every sentence counts. The assistant and an S O S also hear other people: clear commands only. */
+    private fun free() = micOn && visible && !ultimate && !awaitingSend && controller?.sosCounting != true
+
+    private fun background() = voice.listen(quiet = true, offline = !free(), onText = { t ->
         errorSpoken = false
-        CommandParser.parseHandsFree(t)?.let(::handle)
+        (if (free()) CommandParser.parse(t) else CommandParser.parseHandsFree(t))?.let(::handle)
     }, onError = { msg, silent ->
         retryAt = SystemClock.elapsedRealtime() + if (silent) 200 else 5000
         if (!silent && !errorSpoken) { errorSpoken = true; say(msg) }
@@ -119,15 +128,33 @@ class Hub(private val app: BlindNavApp) {
 
     /** Runs [then] once the phone has finished talking, so one message does not cut off the one before. */
     fun afterSpeech(then: () -> Unit) {
+        val gen = offs
         val t0 = SystemClock.elapsedRealtime()
         main.postDelayed(object : Runnable {
             override fun run() {
-                if (app.alerter.speaking && SystemClock.elapsedRealtime() - t0 < 20_000) main.postDelayed(this, 150) else then()
+                if (app.alerter.speaking && SystemClock.elapsedRealtime() - t0 < 20_000) main.postDelayed(this, 150) else if (gen == offs) then()
             }
         }, 300)
     }
 
-    /** Tap on the screen, or two quick presses of volume up: interrupts any speech and takes one free sentence. */
+    private var offs = 0 // counts switch-offs, so nothing planned before one speaks or listens after it
+
+    /** The big button: on, off, nothing else. Off also ends a question and whatever is being said. */
+    fun toggleMic() {
+        if (!micOn && asking == 0) {
+            if (!mic()) { if (visible) controller?.ensureMic { toggleMic() } else say("Microphone permission is needed. Open BlindNav to allow it."); return }
+            app.alerter.stop(); app.alerter.beep()
+            errorSpoken = false; retryAt = SystemClock.elapsedRealtime() + 300 // let the beep finish
+            micOn = true
+        } else {
+            micOn = false; asking = 0; offs++
+            voice.cancel(); controller?.stopLooking()
+            app.alerter.stop(); say("Microphone off.")
+        }
+        listening = micOn
+    }
+
+    /** Assistant or S O S, two quick presses of volume up: interrupts any speech and takes one free sentence. */
     fun listenNow() {
         if (!mic() && visible) { controller?.ensureMic { listenNow() }; return }
         if (!mic()) { say("Microphone permission is needed. Open BlindNav to allow it."); return }
@@ -144,7 +171,7 @@ class Hub(private val app: BlindNavApp) {
         val c = controller
         if (c != null && c.sosCounting) { if (now - c.sosStartedMs > 1500) c.cancelSos(); return true } // a panicked fourth press must not cancel
         if (key == KeyEvent.KEYCODE_VOLUME_DOWN && down3.press(now)) { handle(Command.Sos); return true }
-        if (key == KeyEvent.KEYCODE_VOLUME_UP && (visible || ultimate || awaitingSend) && up2.press(now)) { listenNow(); return true }
+        if (key == KeyEvent.KEYCODE_VOLUME_UP && (visible || ultimate || awaitingSend) && up2.press(now)) { if (ultimate || awaitingSend) listenNow() else toggleMic(); return true }
         return false
     }
 
@@ -243,7 +270,7 @@ class Hub(private val app: BlindNavApp) {
         }
     }
 
-    fun forget() { history.clear(); pager.start(emptyList()); awaitingSend = false; ultimate = false }
+    fun forget() { history.clear(); pager.start(emptyList()); awaitingSend = false; ultimate = false; micOn = false }
 
     // ---------- reading aloud in parts ----------
     /** Speaks the first part of a long text; "more" continues. Returns false if something more important is being said. */
@@ -259,9 +286,9 @@ class Hub(private val app: BlindNavApp) {
 
     // ---------- Ultimate Assistant ----------
     fun switchUltimate(on: Boolean) {
-        ultimate = on; s.ultimate = on
+        ultimate = on; s.ultimate = on; micOn = on
         when {
-            !on -> { app.alerter.stop(); say("Ultimate Assistant off. I only listen while BlindNav is open.") }
+            !on -> { app.alerter.stop(); say("Ultimate Assistant off. To talk to me, open BlindNav and press the middle of the screen.") }
             service != null -> { service?.resetScreen(); say(ULTIMATE_ON) }
             else -> {
                 say("One step is needed, once. In the list that opens, find BlindNav, switch it on, and press allow. A sighted person can help. I will speak when it is ready.")
@@ -362,8 +389,8 @@ class Hub(private val app: BlindNavApp) {
         val WHATSAPP = listOf("com.whatsapp", "com.whatsapp.w4b")
         const val ULTIMATE_ON = "Ultimate Assistant is on. I will read your screen and your notifications, and I am always listening. " +
             "Say open, tap, type, scroll, back or home. Press volume up twice to interrupt me. Say assistant off to stop."
-        const val HELP = "You can say: start guidance. What is in front. Read this. What note is this. Count money. Where am I. Find the door. Take me out. Take me to, and a place. Save this place as home. Remember the way, to learn a way indoors. Call, and a name. " +
+        const val HELP = "Press the middle of the screen once to talk, and once more to switch the microphone off. You can say: start guidance. What is in front. Read this. What note is this. Count money. Where am I. Find the door. Take me out. Take me to, and a place. Save this place as home. Remember the way, to learn a way indoors. Call, and a name. " +
             "S O S. Add contact. What time is it. Search for something. Turn on assistant, to control the whole phone. " +
-            "For any question, say BlindNav first, then your question. Say stop to stop anything."
+            "You can also ask any question. Say stop to stop anything."
     }
 }
