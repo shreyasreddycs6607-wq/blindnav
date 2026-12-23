@@ -7,7 +7,7 @@ data class Contact(val name: String, val number: String)
 
 data class Place(val name: String, val pos: LatLon)
 
-/** Everything stays on the phone. Cloud features default to OFF. */
+/** Everything stays on the phone. Cloud features are on by default only in a build that has a server address; see BuildConfig. */
 class Settings(ctx: Context) {
     private val p = ctx.getSharedPreferences("blindnav", Context.MODE_PRIVATE)
 
@@ -20,15 +20,15 @@ class Settings(ctx: Context) {
         set(v) = p.edit().putFloat("rate", v.coerceIn(0.5f, 2.0f)).apply()
 
     var cloudEnabled: Boolean
-        get() = p.getBoolean("cloud", false)
+        get() = p.getBoolean("cloud", BuildConfig.BACKEND_URL.isNotEmpty())
         set(v) = p.edit().putBoolean("cloud", v).apply()
 
     var backendUrl: String
-        get() = p.getString("backend", "")!!
+        get() = p.getString("backend", "")!!.ifEmpty { BuildConfig.BACKEND_URL }
         set(v) = p.edit().putString("backend", v.trim()).apply()
 
     var registerKey: String
-        get() = p.getString("regkey", "")!!
+        get() = p.getString("regkey", "")!!.ifEmpty { BuildConfig.REGISTER_KEY }
         set(v) = p.edit().putString("regkey", v.trim()).apply()
 
     /** "whatsapp" opens a WhatsApp chat with the SOS message; "call" rings the first contact. */
@@ -40,6 +40,15 @@ class Settings(ctx: Context) {
     var shareHours: Int
         get() = p.getInt("shareHours", 8)
         set(v) = p.edit().putInt("shareHours", v).apply()
+
+    /** The Ultimate Assistant switch: read the screen and notifications, listen everywhere. */
+    var ultimate: Boolean
+        get() = p.getBoolean("ultimate", false)
+        set(v) = p.edit().putBoolean("ultimate", v).apply()
+
+    var welcomed: Boolean
+        get() = p.getBoolean("welcomed", false)
+        set(v) = p.edit().putBoolean("welcomed", v).apply()
 
     var token: String
         get() = p.getString("token", "")!!

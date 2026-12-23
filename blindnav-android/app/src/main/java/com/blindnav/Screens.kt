@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -37,15 +39,17 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.blindnav.core.Command
+import com.blindnav.core.Phone
 import kotlinx.coroutines.delay
 
 private val BnScheme = darkColorScheme(
@@ -88,59 +92,14 @@ private fun Splash() {
 @Composable
 private fun Content(c: AppController) {
     BackHandler(enabled = c.screen != Screen.HOME) { c.go(Screen.HOME) }
-    Column(
+    if (c.screen == Screen.HOME) Home(c)
+    else Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (c.screen == Screen.HOME) Home(c) else {
-            Header(title(c.screen)) { c.go(Screen.HOME) }
-            when (c.screen) {
-                Screen.LIVE -> Live(c)
-                Screen.ASK -> {
-                    BnButton("Describe what is ahead", icon = BnIcons.EXPLORE) { c.describeScene() }
-                    BnButton("Ask a question", style = BtnStyle.Secondary, icon = BnIcons.ASK) { c.askQuestion() }
-                }
-                Screen.NAV -> {
-                    Note("Walking directions only. They do not detect obstacles or crossings. Use your cane or guide dog.")
-                    if (c.navOn) BnButton("Stop navigation", style = BtnStyle.Danger, icon = BnIcons.STOP) { c.stopNavigation() }
-                    else BnButton("Say a destination", icon = BnIcons.MIC) { c.navigateByVoice() }
-                }
-                Screen.READER -> {
-                    BnButton("Read text in front of me", icon = BnIcons.READ) { c.readText() }
-                    BnButton("Stop reading", style = BtnStyle.Secondary, icon = BnIcons.STOP) { c.alerter.stop() }
-                }
-                Screen.CURRENCY -> {
-                    Note("Hold the note flat in good light. The answer is a best guess: always confirm by feel.")
-                    BnButton("Identify this note", icon = BnIcons.CURRENCY) { c.readCurrency() }
-                }
-                Screen.SOS -> Sos(c)
-                Screen.SETTINGS -> SettingsUi(c)
-                Screen.PRIVACY -> PrivacyUi(c)
-                Screen.HOME -> {}
-            }
-        }
-        if (c.status.isNotEmpty()) {
-            BnCard(border = Bn.Gold.copy(alpha = 0.6f), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-                Column {
-                    Hud("YGGDRASIL", 11.sp, Bn.Gold)
-                    BnText(c.status, 19.sp)
-                }
-            }
-        }
-        if (c.screen != Screen.HOME) BnButton("Back to home", style = BtnStyle.Secondary, icon = BnIcons.BACK) { c.go(Screen.HOME) }
+        Header("Settings") { c.go(Screen.HOME) }
+        SettingsUi(c)
     }
-}
-
-private fun title(s: Screen) = when (s) {
-    Screen.HOME -> "BlindNav"
-    Screen.LIVE -> "Live guidance"
-    Screen.ASK -> "Ask BlindNav"
-    Screen.NAV -> "Navigation"
-    Screen.READER -> "Read text"
-    Screen.CURRENCY -> "Currency"
-    Screen.SOS -> "Emergency"
-    Screen.SETTINGS -> "Settings"
-    Screen.PRIVACY -> "Privacy"
 }
 
 @Composable
@@ -161,74 +120,53 @@ private fun Header(title: String, onBack: () -> Unit) {
 @Composable
 private fun Note(text: String) = BnCard(border = Bn.Line) { BnText(text, 15.sp, Bn.Tx2) }
 
+/** Three controls only: speak (almost the whole screen), Ultimate Assistant, S O S. Everything else is spoken. */
 @Composable
 private fun Home(c: AppController) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Cinzel("BLINDNAV", 19.sp, Modifier.semantics { heading() }, 3.sp)
-        Pill(if (c.liveOn) "Guidance running" else "System ready", dot = if (c.liveOn) Bn.Neon else Bn.Ti)
-    }
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Emblem(236.dp, description = if (c.liveOn) "YGGDRASIL core. Obstacle guidance is running." else "YGGDRASIL core. Ready.")
-    }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Hud("YGGDRASIL", 14.sp, Bn.Gold)
-        BnText(if (c.liveOn) "Obstacle guidance is running." else "Tap Activate to start obstacle guidance.", 15.sp, Bn.Tx2, modifier = Modifier.padding(top = 4.dp))
-    }
-    if (c.liveOn) BnButton("STOP ASSISTANCE", style = BtnStyle.Danger, icon = BnIcons.STOP, height = 72.dp) { c.toggleLive() }
-    else BnButton("ACTIVATE ASSISTANCE", icon = BnIcons.MIC, height = 72.dp) { c.toggleLive() }
-    BnButton("SPEAK A COMMAND", style = BtnStyle.Secondary, icon = BnIcons.SPEAKER, height = 56.dp) { c.voiceCommand() }
-
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        BnTile("Explore", "Describe, ask", BnIcons.EXPLORE, Modifier.weight(1f)) { c.go(Screen.ASK) }
-        BnTile("Navigate", "Walk to a place", BnIcons.NAVIGATE, Modifier.weight(1f)) { c.go(Screen.NAV) }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        BnTile("Read", "Text and labels", BnIcons.READ, Modifier.weight(1f)) { c.go(Screen.READER) }
-        BnTile("Currency", "Which note", BnIcons.CURRENCY, Modifier.weight(1f)) { c.go(Screen.CURRENCY) }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        BnTile("Live", "Guidance screen", BnIcons.SHIELD, Modifier.weight(1f)) { c.go(Screen.LIVE) }
-        BnTile("S O S", "Emergency", BnIcons.PHONE, Modifier.weight(1f)) { c.go(Screen.SOS) }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        BarItem("Settings", BnIcons.GEAR) { c.go(Screen.SETTINGS) }
-        BarItem("Privacy", BnIcons.SHIELD) { c.go(Screen.PRIVACY) }
-    }
-}
-
-@Composable
-private fun BarItem(label: String, icon: String, onClick: () -> Unit) {
-    Column(
-        Modifier.heightIn(min = 64.dp).clip(RoundedCornerShape(16.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        BnIcon(icon, Bn.Tx, 26.dp)
-        Hud(label, 12.sp, Bn.Tx)
-    }
-}
-
-@Composable
-private fun Live(c: AppController) {
-    BnCard(border = if (c.liveOn) Bn.Neon.copy(alpha = 0.5f) else Bn.Line) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill(if (c.liveOn) "Obstacle watch: on" else "Obstacle watch: off", dot = if (c.liveOn) Bn.Neon else Bn.Ti)
-            BnText("Alerts arrive as a tone, a vibration and a short spoken phrase. Everything is spoken: you never need the screen.", 15.sp, Bn.Tx2)
+    val hub = (c.activity.application as BlindNavApp).hub
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Cinzel("BLINDNAV", 19.sp, Modifier.semantics { heading() }, 3.sp)
+            Box(
+                Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = "Open settings") { c.go(Screen.SETTINGS) }
+                    .semantics { contentDescription = "Settings" },
+                contentAlignment = Alignment.Center,
+            ) { BnIcon(BnIcons.GEAR, Bn.Ti, 26.dp) }
         }
-    }
-    if (c.liveOn) BnButton("Stop guidance", style = BtnStyle.Danger, icon = BnIcons.STOP, height = 72.dp) { c.toggleLive() }
-    else BnButton("Start guidance", icon = BnIcons.SHIELD, height = 72.dp) { c.toggleLive() }
-    BnCard(border = Bn.Gold.copy(alpha = 0.6f)) { BnText("Assists only. Always use your white cane or guide dog. Obstacle detection can miss things.", 15.sp, Bn.Tx2) }
-}
-
-@Composable
-private fun Sos(c: AppController) {
-    BnText("A five second countdown, then your first contact gets a WhatsApp message with your location, other contacts get a text if the server is set up, and your live location is shared. You must press send in WhatsApp. Triple-press volume down also starts it.", 15.sp, Bn.Tx2)
-    if (c.sosActive) BnButton("Cancel S O S", style = BtnStyle.Secondary, height = 96.dp) { c.cancelSos() }
-    else BnButton("S O S", style = BtnStyle.Danger, icon = BnIcons.PHONE, height = 96.dp) { c.triggerSos() }
-    if (c.sharing) {
-        val until = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(c.shareUntilMs))
-        BnCard(border = Bn.Neon.copy(alpha = 0.5f)) { BnText("Sharing your live location until $until.", 17.sp) }
-        BnButton("Stop sharing location", style = BtnStyle.Secondary) { c.stopSharing() }
+        Column(
+            Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp)).background(Bn.Card)
+                .border(1.5.dp, if (hub.listening) Bn.Neon else Bn.Line, RoundedCornerShape(28.dp))
+                .clickable(role = Role.Button, onClickLabel = "Speak a command") { hub.listenNow() }.padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            Pill(when { c.liveOn && c.navOn -> "Guidance and navigation on"; c.liveOn -> "Guidance on"; c.navOn -> "Navigation on"; else -> "Ready" }, dot = if (c.liveOn || c.navOn) Bn.Neon else Bn.Ti)
+            Emblem(190.dp, description = "")
+            Text(if (hub.listening) "Listening" else "Tap and speak", color = Bn.Tx, fontFamily = BnFont.Inter, fontWeight = FontWeight.Bold, fontSize = 28.sp)
+            Text(hub.status.ifEmpty { "Say help to hear what I can do." }, color = Bn.Tx2, fontFamily = BnFont.Inter, fontSize = 17.sp,
+                textAlign = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis)
+        }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 84.dp).clip(RoundedCornerShape(20.dp)).background(if (hub.ultimate) Bn.Em else Bn.Card)
+                .border(1.5.dp, if (hub.ultimate) Bn.Neon else Bn.Gold, RoundedCornerShape(20.dp))
+                .toggleable(hub.ultimate, role = Role.Switch) { hub.switchUltimate(it) }.padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                BnText("Ultimate Assistant", 20.sp, weight = FontWeight.Bold)
+                BnText(when {
+                    hub.ultimate && !hub.connected -> "Waiting for you to allow it in accessibility settings"
+                    hub.ultimate -> "Reading the screen and notifications"
+                    else -> "Reads and controls the whole phone"
+                }, 14.sp, Bn.Tx2)
+            }
+            Switch(hub.ultimate, onCheckedChange = null)
+        }
+        if (c.sosActive) BnButton("CANCEL S O S", style = BtnStyle.Secondary, height = 84.dp) { c.cancelSos() }
+        else BnButton("S O S", style = BtnStyle.Danger, icon = BnIcons.PHONE, height = 84.dp) { hub.handle(Command.Sos) }
+        if (c.sharing) {
+            val until = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(c.shareUntilMs))
+            BnText("Sharing your live location until $until. Say stop sharing to end it.", 15.sp, Bn.Tx2)
+        }
     }
 }
 
@@ -263,24 +201,28 @@ private fun SettingsUi(c: AppController) {
     BnRow("Share live location", BnIcons.NAVIGATE, "${s.shareHours} hours") { c.cycleShareHours(); refresh++ }
     s.contacts.forEach { ct -> BnRow("Remove ${ct.name}, ${ct.number}", BnIcons.USER, danger = true) { s.contacts = s.contacts - ct; refresh++ } }
     OutlinedTextField(name, { name = it }, label = { Text("Contact name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = fieldColors())
-    OutlinedTextField(number, { number = it }, label = { Text("Phone number with country code, e.g. +919876543210") },
+    OutlinedTextField(number, { number = it }, label = { Text("Mobile number, e.g. 9876543210") },
         modifier = Modifier.fillMaxWidth(), singleLine = true, colors = fieldColors())
     BnButton("Add contact", style = BtnStyle.Gold, icon = BnIcons.USER) {
-        if (name.isNotBlank() && Regex("^\\+[1-9]\\d{7,14}$").matches(number.trim())) {
-            s.contacts = s.contacts + Contact(name.trim(), number.trim()); name = ""; number = ""; refresh++
-        } else c.alerter.say("Enter a name and a phone number starting with plus and the country code.")
+        val n = Phone.normalise(number)
+        if (name.isNotBlank() && n != null) {
+            s.contacts = s.contacts + Contact(name.trim(), n); name = ""; number = ""; refresh++
+        } else c.alerter.say("Enter a name and a ten digit mobile number, or a number with its country code.")
     }
+    SectionLabel("Privacy")
+    PrivacyUi(c)
 }
 
+/** Shown at the end of Settings. */
 @Composable
 private fun PrivacyUi(c: AppController) {
     var refresh by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_EXPRESSION") refresh
     Note("Obstacle detection runs on this phone and never sends pictures anywhere.")
-    Note("Describe, ask, navigation and Kannada or Telugu reading send a photo or text to your server only when you use them, and only if cloud features are on.")
+    Note("Describe, ask, navigation and Kannada or Telugu reading send a photo or text to the BlindNav server only when you use them, and only if cloud features are on.")
     Note("The server forwards photos to an AI provider. Do not photograph documents with private details such as bank or identity numbers.")
+    Note("Ultimate Assistant reads the screen on the phone itself. Screen text is sent to the server only when you say summarise or ask a question over another app. Passwords are never read. While it is on, the microphone listens all the time through the phone's own speech service, which may use the internet.")
     Note("After an S O S, your position is sent to your server every 15 seconds. Anyone who has the share link can see where you are until it expires or you stop sharing. The link is sent only to your emergency contact.")
     Note("Settings and contacts stay on this phone. The server keeps only your latest shared position, in memory, until the share ends.")
-    BnRow("Cloud features", BnIcons.SHIELD, if (c.settings.cloudEnabled) "On" else "Off") { c.toggleCloud(); refresh++ }
     BnButton("Delete all my data", style = BtnStyle.Danger, icon = BnIcons.STOP) { c.deleteAllData(); refresh++ }
 }

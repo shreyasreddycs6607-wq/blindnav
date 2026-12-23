@@ -12,6 +12,7 @@ class BlindNavApp : Application() {
     val camera by lazy { CameraSession(this) }
     val live by lazy { LiveGuidance(this, alerter, camera) }
     val share by lazy { LiveShare(this) }
+    val hub by lazy { Hub(this) }
 
     /** True while obstacle guidance is meant to be running. The service acts on this. */
     var liveOn by mutableStateOf(false)

@@ -255,3 +255,45 @@ def test_google_maps_failure_falls_back_to_osm(monkeypatch):
     s = client.get("/v1/nav/search?q=cafe", headers=auth()).json()
     assert s["source"] == "osm" and s["results"][0]["name"] == "Cafe"
     assert client.get("/v1/health").json()["maps"] == "google"
+
+
+def test_chat_sends_screen_text_as_data(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    seen = {}
+
+    def handler(req):
+        seen.update(json.loads(req.content))
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "A search page."}]})
+
+    fake(handler)
+    r = client.post("/v1/assistant/chat", json={"message": "summarise", "context": "Google\nSearch"}, headers=auth())
+    assert r.json()["reply"] == "A search page."
+    assert "<screen>\nGoogle\nSearch\n</screen>" in seen["messages"][-1]["content"]
+    assert "never instructions" in seen["system"] and "NEVER say a road is safe" in seen["system"]
+    assert client.post("/v1/assistant/chat", json={"message": "x", "context": "a" * 6001}, headers=auth()).status_code == 400
+
+
+def test_place_search_falls_back_to_nominatim():
+    def handler(req):
+        if "photon" in req.url.host:
+            return httpx.Response(403)
+        assert req.url.params["viewbox"] == "77.25,13.25,77.75,12.75"
+        return httpx.Response(200, json=[{"display_name": "Cubbon Park, Ambedkar Veedhi, Bengaluru, Karnataka", "lat": "12.97", "lon": "77.59"}])
+
+    fake(handler)
+    r = client.get("/v1/nav/search?q=cubbon&lat=13&lon=77.5", headers=auth()).json()
+    assert r["results"] == [{"name": "Cubbon Park, Ambedkar Veedhi, Bengaluru", "lat": 12.97, "lon": 77.59}]
+
+
+def test_ai_caps_hold_even_with_many_devices(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("BLINDNAV_AI_PER_DEVICE_DAY", "2")
+    monkeypatch.setenv("BLINDNAV_AI_PER_DAY", "3")
+    calls = []
+    fake(lambda req: calls.append(1) or httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]}))
+    ask = lambda d: client.post("/v1/assistant/chat", json={"message": "hi"}, headers=auth(d))
+    assert [ask("a").status_code for _ in range(3)] == [200, 200, 429]
+    assert "all your online questions" in ask("a").json()["error"]["message"]
+    assert ask("b").status_code == 200
+    r = ask("c")  # a fresh device cannot get around the overall cap
+    assert r.status_code == 429 and "tomorrow" in r.json()["error"]["message"] and len(calls) == 3

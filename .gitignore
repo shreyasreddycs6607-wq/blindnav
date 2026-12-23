@@ -11,3 +11,6 @@ local.properties
 *.iml
 *.apk
 *.wav
+.kotlin/
+~$*
+currency_data/

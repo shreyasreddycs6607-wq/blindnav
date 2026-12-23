@@ -1,50 +1,146 @@
 package com.blindnav.core
 
 sealed interface Command {
+    // safety and seeing
     data object StartGuidance : Command
     data object StopGuidance : Command
     data object Read : Command
     data object Currency : Command
+    data object CountNotes : Command
+    data object NextNote : Command
+    data object NoteTotal : Command
     data object Describe : Command
     data object Sos : Command
     data object CancelSos : Command
     data object StopSharing : Command
-    data object Repeat : Command
     data class Navigate(val destination: String) : Command
     data class Ask(val question: String) : Command
+
+    // talking to the app
+    data object Repeat : Command
+    data object More : Command
+    data object Help : Command
+    data object Time : Command
+    data object Battery : Command
+    data object AddContact : Command
+    data object MyContacts : Command
+    data object OpenSettings : Command
+    data object Faster : Command
+    data object Slower : Command
+    data class Cloud(val on: Boolean) : Command
+    data class Language(val tag: String) : Command
+    data class Ultimate(val on: Boolean) : Command
+
+    // controlling the phone (Ultimate Assistant)
+    data object Send : Command
+    data object Call : Command
+    data class CallName(val name: String) : Command
+    data object ReadScreen : Command
+    data object Summarise : Command
+    data object Back : Command
+    data object Home : Command
+    data object Recents : Command
+    data object Notifications : Command
+    data object ScrollDown : Command
+    data object ScrollUp : Command
+    data class OpenApp(val name: String) : Command
+    data class Tap(val label: String) : Command
+    data class Type(val text: String) : Command
+    data class WebSearch(val query: String) : Command
 }
 
 /**
- * Maps recognised speech to a command. Fixed phrases only for the safety-relevant ones (stop, SOS, cancel),
+ * Maps recognised speech to a command. Fixed phrases only for the safety-relevant ones (stop, SOS, cancel, send),
  * matched in English, Hindi, Kannada and Telugu (romanised and native script). Anything else is a free question.
  * Latin keywords match whole words only, so "possible" can never trigger SOS.
  * ponytail: keyword lists, not NLU. Extend per language after testing with real speakers.
  */
 object CommandParser {
-    private val sos = listOf("sos", "emergency", "help me", "call for help", "मदद", "बचाओ", "सहायता", "ಸಹಾಯ", "సహాయం", "madad", "bachao", "sahaya")
-    private val cancel = listOf("cancel", "stop sos", "i am fine", "i'm fine", "रद्द", "ರದ್ದು", "రద్దు", "radd")
+    private val sos = listOf("sos", "s o s", "emergency", "call for help", "मदद", "बचाओ", "सहायता", "ಸಹಾಯ", "సహాయం", "madad", "bachao", "sahaya")
+    private val cancel = listOf("cancel", "stop sos", "i am fine", "i'm fine", "don't send", "do not send", "रद्द", "ರದ್ದು", "రద్దు", "radd")
     private val stopShare = listOf("stop sharing", "stop tracking", "stop location")
-    private val stop = listOf("stop", "pause", "रुको", "बंद", "ನಿಲ್ಲಿಸು", "ఆపు", "ruko", "nillisu", "aapu")
+    private val stop = listOf("stop", "pause", "quiet", "रुको", "बंद", "ನಿಲ್ಲಿಸು", "ఆపు", "ruko", "nillisu", "aapu")
     private val start = listOf("start", "begin guidance", "guide me", "शुरू", "ಪ್ರಾರಂಭ", "ప్రారంభం", "shuru")
     private val read = listOf("read", "what does it say", "पढ़ो", "पढ़", "ಓದು", "చదువు", "padho", "odu", "chaduvu")
     private val currency = listOf("currency", "note", "money", "rupee", "rupees", "नोट", "पैसे", "ನೋಟು", "నోటు", "paise")
     private val describe = listOf("what's ahead", "what is ahead", "what's in front", "what is in front", "describe", "around me",
         "सामने क्या", "वर्णन", "ಮುಂದೆ ಏನು", "ముందు ఏముంది", "samne kya")
     private val repeat = listOf("repeat", "say again", "फिर से", "ಮತ್ತೆ", "మళ్ళీ")
-    private val navigate = listOf("navigate to ", "take me to ", "go to ", "directions to ", "walk to ")
+    private val navigate = listOf("navigate to ", "take me to ", "directions to ", "walk to ", "go to ")
+    private val call = listOf("call ", "phone ", "ring ", "dial ")
+    private val open = listOf("open ", "launch ")
+    private val tap = listOf("tap on ", "click on ", "tap ", "click ", "press ", "select ")
+    private val type = listOf("type ", "write ")
+    private val web = listOf("search for ", "search ", "google ")
+
+    /** These must be the whole sentence: a stray "send" inside a conversation must never send a message. */
+    private val exact: Map<String, Command> = buildMap {
+        fun put(c: Command, vararg s: String) = s.forEach { put(it, c) }
+        put(Command.Send, "send", "send it", "send now", "send message", "send the message", "yes send", "yes send it", "press send", "tap send", "sent",
+            "भेजो", "भेज दो", "bhejo", "ಕಳುಹಿಸು", "ಕಳಿಸು", "kalisu", "పంపు", "పంపించు", "pampu")
+        put(Command.Call, "call", "phone call", "call them", "call my contact", "call instead")
+        // Whole sentence only: "help me read this" is a request, not an emergency.
+        put(Command.Sos, "help me", "please help me", "help me please", "somebody help me", "help help")
+        put(Command.CountNotes, "count money", "count my money", "count notes", "count my notes", "count the money", "start counting")
+        put(Command.NextNote, "next", "next note", "another note", "one more", "one more note", "add another note")
+        put(Command.NoteTotal, "total", "what is the total", "what's the total", "how much in total", "how much money do i have")
+        put(Command.MyContacts, "my contacts", "emergency contacts", "who are my contacts", "who is my contact", "who is my emergency contact", "who are my emergency contacts")
+        put(Command.Help, "help", "commands", "what can i say", "what can you do")
+        put(Command.More, "more", "continue", "read more", "keep reading", "go on", "और", "ಮುಂದೆ", "ఇంకా")
+        put(Command.Back, "back", "go back", "पीछे", "ಹಿಂದೆ", "వెనక్కి")
+        put(Command.Home, "home", "go home", "home screen", "go to home", "go to home screen", "go to the home screen")
+        put(Command.Recents, "recent apps", "recents", "show recent apps", "switch app")
+        put(Command.Notifications, "notifications", "open notifications", "read notifications", "read my notifications", "show notifications")
+        put(Command.ScrollDown, "scroll down", "scroll", "next page", "page down", "down")
+        put(Command.ScrollUp, "scroll up", "previous page", "page up", "up")
+        put(Command.ReadScreen, "read screen", "read the screen", "read my screen", "read this screen", "read page", "read the page", "read this page",
+            "what's on my screen", "what is on my screen", "what's on the screen", "what is on the screen", "where am i on the phone")
+        put(Command.Summarise, "summarise", "summarize", "summarise screen", "summarize screen", "summarise the screen", "summarize the screen",
+            "summarise this page", "summarize this page", "summarise the page", "summarize the page", "what is this page about", "what's this page about")
+        put(Command.Time, "time", "what time is it", "what's the time", "what is the time", "tell me the time")
+        put(Command.Battery, "battery", "battery level", "how much battery", "how much battery is left", "what's my battery")
+        put(Command.AddContact, "add contact", "add a contact", "add emergency contact", "add an emergency contact", "add my contact", "save contact")
+        put(Command.OpenSettings, "settings", "open settings", "blindnav settings", "open blindnav settings")
+        put(Command.Faster, "faster", "speak faster", "talk faster")
+        put(Command.Slower, "slower", "speak slower", "talk slower", "speak slowly")
+        put(Command.Cloud(true), "cloud on", "turn on cloud", "turn on cloud features", "go online")
+        put(Command.Cloud(false), "cloud off", "turn off cloud", "turn off cloud features", "go offline")
+        for (n in listOf("assistant", "ultimate assistant", "assistant mode", "ultimate mode", "ultimate")) {
+            put(Command.Ultimate(true), "$n on", "start $n", "turn on $n", "activate $n", "start the $n", "turn on the $n")
+            put(Command.Ultimate(false), "$n off", "stop $n", "turn off $n", "deactivate $n", "stop the $n", "turn off the $n")
+        }
+        for ((name, tag) in listOf("english" to "en-IN", "hindi" to "hi-IN", "kannada" to "kn-IN", "telugu" to "te-IN"))
+            put(Command.Language(tag), "speak $name", "speak in $name", "change language to $name", "set language to $name", "switch to $name")
+    }
+
+    private val wake = Regex("^(?:(?:hey|ok|okay|hello) )?(?:blind ?nav|blind now|assistant)\\b[ ,.]*")
 
     private fun has(t: String, k: String): Boolean =
         if (k.all { it.code < 128 }) Regex("(?<![a-z])" + Regex.escape(k) + "(?![a-z])").containsMatchIn(t) else t.contains(k)
 
     private fun any(t: String, keys: List<String>) = keys.any { has(t, it) }
 
+    private fun clean(raw: String) = raw.trim().lowercase().replace('\u2019', '\'').trimEnd('.', '?', '!', ',')
+
+    private fun after(raw: String, t: String, keys: List<String>): String? =
+        keys.firstOrNull { t.startsWith(it) && t.length > it.length }?.let { raw.trim().drop(it.length).trim().trimEnd('.', '?', '!') }
+
     fun parse(raw: String): Command {
-        val t = raw.trim().lowercase()
+        val t = clean(raw)
         if (t.isEmpty()) return Command.Repeat
+        exact[t]?.let { return it }
+        val stripped = t.replace(wake, "")
+        if (stripped != t) return if (stripped.isEmpty()) Command.Help else parse(raw.trim().takeLast(raw.trim().length - (t.length - stripped.length)))
+        // Dictation: whatever follows "type" is text, not a command.
+        after(raw, t, type)?.let { return Command.Type(it) }
         // safety first; "cancel" / "cancel sos" must beat both "stop" and "sos"
         if (any(t, cancel)) return Command.CancelSos
         if (any(t, sos)) return Command.Sos
-        navigate.firstOrNull { t.startsWith(it) }?.let { return Command.Navigate(t.removePrefix(it).trim()) }
+        after(raw, t, web)?.let { return Command.WebSearch(it) }
+        after(raw, t, call)?.let { return Command.CallName(it) }
+        after(raw, t, open)?.let { return Command.OpenApp(it) }
+        after(raw, t, tap)?.let { return Command.Tap(it) }
+        after(raw, t, navigate)?.let { return Command.Navigate(it.lowercase()) }
         if (any(t, stopShare)) return Command.StopSharing
         if (any(t, stop)) return Command.StopGuidance
         if (any(t, start)) return Command.StartGuidance
@@ -53,5 +149,50 @@ object CommandParser {
         if (any(t, describe)) return Command.Describe
         if (any(t, repeat)) return Command.Repeat
         return Command.Ask(raw.trim())
+    }
+
+    /**
+     * For the always-listening microphone, which also hears other people. Null means "not meant for me".
+     * Accepts anything after the wake word ("BlindNav, ..."), otherwise only short, clear commands. Free questions need the wake word.
+     */
+    fun parseHandsFree(raw: String): Command? {
+        val t = clean(raw)
+        if (t.isEmpty()) return null
+        if (wake.containsMatchIn(t)) return parse(raw)
+        exact[t]?.let { return it }
+        val c = parse(raw)
+        val words = t.split(' ').size
+        return when (c) {
+            is Command.Ask -> null
+            is Command.Type, is Command.Navigate, is Command.WebSearch -> c.takeIf { words <= 25 }
+            is Command.CallName -> c.takeIf { words <= 3 }
+            is Command.OpenApp, is Command.Tap -> c.takeIf { words <= 6 }
+            else -> c.takeIf { words <= 4 }
+        }
+    }
+
+    private val seeing = listOf("see", "look", "looking", "this", "that", "these", "colour", "color", "wearing", "holding", "front", "ahead", "here", "there",
+        "room", "picture", "photo", "camera", "behind", "left", "right")
+
+    /** Whether a question needs the camera. "What colour is this" does; "who is the president" does not. */
+    fun needsCamera(question: String) = any(clean(question), seeing)
+
+    private val yes = listOf("yes", "yeah", "correct", "right", "ok", "okay", "save", "हाँ", "हां", "haan", "ಹೌದು", "haudu", "అవును", "avunu")
+    private val no = listOf("no", "not", "nope", "wrong", "isn't", "incorrect", "don't", "नहीं", "nahi", "ಇಲ್ಲ", "illa", "కాదు", "kaadu")
+
+    /** Any "no" wins: "that's not right" contains "right" but is not a yes. */
+    fun isYes(raw: String) = clean(raw).let { any(it, yes) && !any(it, no) }
+}
+
+/** Picks the installed app whose name best matches what was said. */
+object AppMatch {
+    fun best(said: String, labels: List<String>): Int? {
+        fun n(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+        val q = n(said.lowercase().removeSuffix(" app"))
+        if (q.isEmpty()) return null
+        val ls = labels.map(::n)
+        ls.indexOf(q).takeIf { it >= 0 }?.let { return it }
+        return ls.indices.filter { ls[it].contains(q) || (ls[it].length >= 3 && q.contains(ls[it])) }
+            .minByOrNull { kotlin.math.abs(ls[it].length - q.length) }
     }
 }

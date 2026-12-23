@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_summary">Reads the screen and notifications aloud and lets you control the phone by voice.</string>
+    <string name="assistant_description">For blind and visually impaired people. When Ultimate Assistant is on in BlindNav, this reads what is on the screen and who sent a notification, and carries out spoken commands such as open, tap, type, scroll, back and send. Passwords are never read. Volume keys: press volume down three times for S O S, volume up twice to speak a command.</string>
+</resources>

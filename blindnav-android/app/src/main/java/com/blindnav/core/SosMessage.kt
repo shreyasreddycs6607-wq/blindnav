@@ -16,7 +16,12 @@ object SosMessage {
 }
 
 object Whatsapp {
+    private fun enc(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+    private fun digits(number: String) = (Phone.normalise(number) ?: number).filter { it.isDigit() }
+
     /** wa.me wants digits only (country code included, no plus). The message is URL-encoded. */
-    fun url(number: String, text: String): String =
-        "https://wa.me/${number.filter { it.isDigit() }}?text=" + URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+    fun url(number: String, text: String): String = "https://wa.me/${digits(number)}?text=" + enc(text)
+
+    /** Opens the chat inside WhatsApp directly, without a web lookup. */
+    fun appUrl(number: String, text: String): String = "whatsapp://send?phone=${digits(number)}&text=" + enc(text)
 }

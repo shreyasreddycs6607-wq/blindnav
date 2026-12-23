@@ -1,0 +1,369 @@
+package com.blindnav
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings as AndroidSettings
+import android.view.KeyEvent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import com.blindnav.core.Command
+import com.blindnav.core.CommandParser
+import com.blindnav.core.MultiPress
+import com.blindnav.core.Pager
+import com.blindnav.core.Script
+
+/**
+ * The one place that listens and decides who acts. Works in the app and, through AssistantService, over any other app.
+ * Commands that need the camera or a screen go to AppController (bringing BlindNav to the front if necessary);
+ * commands that drive the phone go to AssistantService; the rest is answered here. Main thread only.
+ */
+class Hub(private val app: BlindNavApp) {
+    private val main = Handler(Looper.getMainLooper())
+    private val s get() = app.settings
+    private val say = { t: String -> status = t; app.alerter.say(t) }
+    private val backend by lazy { Backend(s) }
+    private val pager = Pager()
+    private val history = mutableListOf<Pair<String, String>>()
+    val voice by lazy { VoiceInput(app, s, app.alerter) }
+
+    var status by mutableStateOf("")
+    var listening by mutableStateOf(false)
+        private set
+    var ultimate by mutableStateOf(app.settings.ultimate)
+        private set
+    var controller: AppController? = null
+    var visible = false
+    private var pending: Command? = null
+    var service: AssistantService? = null
+        set(v) { field = v; connected = v != null }
+    var connected by mutableStateOf(false)
+        private set
+
+    /** True while an S O S message waits in WhatsApp for a spoken "send". */
+    var awaitingSend = false
+        private set
+    private var prompts = 0
+
+    private var asking = 0        // id of the current one-shot question; 0 = none
+    private var askId = 0
+    private var retryAt = 0L
+    private var errorSpoken = false
+    var lastSpeakingMs = 0L
+        private set
+
+    // ---------- always-listening loop ----------
+    private val poll = object : Runnable {
+        override fun run() {
+            val now = SystemClock.elapsedRealtime()
+            if (app.alerter.speaking) {
+                lastSpeakingMs = now
+                if (asking == 0 && voice.active) voice.cancel() // otherwise the phone would hear itself
+            } else if (asking == 0) {
+                if (!shouldListen()) { if (voice.active) voice.cancel() }
+                else if (!voice.active && now >= retryAt && now - lastSpeakingMs > 250) background()
+            }
+            listening = voice.active
+            main.postDelayed(this, 300)
+        }
+    }
+
+    fun start() { main.removeCallbacks(poll); main.post(poll) }
+
+    private fun mic() = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun shouldListen(): Boolean {
+        val everywhere = service != null && (ultimate || awaitingSend)
+        return (visible || everywhere) && mic() &&
+            app.getSystemService(PowerManager::class.java).isInteractive &&
+            app.getSystemService(AudioManager::class.java).mode == AudioManager.MODE_NORMAL // never during a phone call
+    }
+
+    private fun background() = voice.listen(quiet = true, onText = { t ->
+        errorSpoken = false
+        CommandParser.parseHandsFree(t)?.let(::handle)
+    }, onError = { msg, silent ->
+        retryAt = SystemClock.elapsedRealtime() + if (silent) 200 else 5000
+        if (!silent && !errorSpoken) { errorSpoken = true; say(msg) }
+    })
+
+    /** Speaks the question first, and opens the microphone only when the phone has finished talking. */
+    fun ask(prompt: String?, retries: Int = if (prompt == null) 0 else 1, onText: (String) -> Unit) {
+        voice.cancel()
+        val id = ++askId
+        asking = id
+        if (prompt != null) say(prompt) else app.alerter.stop()
+        val t0 = SystemClock.elapsedRealtime()
+        val wait = object : Runnable {
+            override fun run() {
+                if (asking != id) return
+                if (app.alerter.speaking && SystemClock.elapsedRealtime() - t0 < 20_000) { main.postDelayed(this, 150); return }
+                voice.listen(onText = { asking = 0; onText(it) }, onError = { m, silent ->
+                    asking = 0
+                    if (silent && retries > 0) ask("$m $prompt", retries - 1, onText) else say(m)
+                })
+            }
+        }
+        main.postDelayed(wait, if (prompt != null) 300 else 0)
+    }
+
+    /** Runs [then] once the phone has finished talking, so one message does not cut off the one before. */
+    fun afterSpeech(then: () -> Unit) {
+        val t0 = SystemClock.elapsedRealtime()
+        main.postDelayed(object : Runnable {
+            override fun run() {
+                if (app.alerter.speaking && SystemClock.elapsedRealtime() - t0 < 20_000) main.postDelayed(this, 150) else then()
+            }
+        }, 300)
+    }
+
+    /** Tap on the screen, or two quick presses of volume up: interrupts any speech and takes one free sentence. */
+    fun listenNow() {
+        if (!mic() && visible) { controller?.ensureMic { listenNow() }; return }
+        if (!mic()) { say("Microphone permission is needed. Open BlindNav to allow it."); return }
+        ask(null) { handle(CommandParser.parse(it)) }
+    }
+
+    // ---------- volume keys ----------
+    private val down3 = MultiPress(3, 1500)
+    private val up2 = MultiPress(2, 500)
+
+    /** Returns true if the press was used. Called by the service everywhere, or by the screen when the service is off. */
+    fun onVolume(key: Int): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val c = controller
+        if (c != null && c.sosCounting) { if (now - c.sosStartedMs > 1500) c.cancelSos(); return true } // a panicked fourth press must not cancel
+        if (key == KeyEvent.KEYCODE_VOLUME_DOWN && down3.press(now)) { handle(Command.Sos); return true }
+        if (key == KeyEvent.KEYCODE_VOLUME_UP && (visible || ultimate || awaitingSend) && up2.press(now)) { listenNow(); return true }
+        return false
+    }
+
+    // ---------- commands ----------
+    fun handle(c: Command) {
+        when (c) {
+            Command.Repeat -> app.alerter.repeatLast()
+            Command.More -> more()
+            Command.Help -> say(HELP)
+            Command.Time -> say("It is " + java.text.SimpleDateFormat("h:mm a, EEEE d MMMM", java.util.Locale.ENGLISH).format(java.util.Date()))
+            Command.Battery -> say("Battery ${app.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} percent.")
+            Command.Faster -> { s.speechRate += 0.2f; say("Speaking faster.") }
+            Command.Slower -> { s.speechRate -= 0.2f; say("Speaking slower.") }
+            is Command.Language -> { s.language = c.tag; say("Language set to ${Settings.nameOf(c.tag)}.") }
+            is Command.Cloud -> {
+                s.cloudEnabled = c.on
+                say(if (c.on) "Cloud features on. Photos and questions go to the BlindNav server." else "Cloud features off. Nothing is sent.")
+            }
+            is Command.Ultimate -> switchUltimate(c.on)
+            Command.Send -> send()
+            Command.CancelSos -> if (awaitingSend) { awaitingSend = false; say("Not sent.") } else controller?.cancelSos()
+            Command.StopGuidance -> {
+                app.alerter.stop(); pager.start(emptyList())
+                controller?.run(c) ?: run { app.liveOn = false; GuidanceService.sync(app) }
+            }
+            Command.StopSharing -> { app.share.stop(); say("Location sharing stopped.") }
+            Command.MyContacts -> say(s.contacts.takeIf { it.isNotEmpty() }?.joinToString(prefix = "Your emergency contacts are: ", postfix = ". The first one gets the S O S.") { it.name }
+                ?: "No emergency contact is saved. Say add contact.")
+            is Command.CallName -> when {
+                c.name.lowercase().trim() in setOf("police", "the police", "ambulance", "an ambulance", "fire brigade", "112") ->
+                    open(Intent(Intent.ACTION_DIAL, Uri.parse("tel:112")), "1 1 2 is ready to dial. Press the call button.") // Android does not let apps ring it themselves
+                savedContact(c.name) != null || ContextCompat.checkSelfPermission(app, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED -> callByName(c.name)
+                else -> toScreen(c) // asks for the contacts permission
+            }
+            Command.Call -> { awaitingSend = false; callFirst("") }
+            Command.Summarise -> phone { it.screenText().let { t -> if (t.isBlank()) say("The screen has no readable text.") else chat("Summarise this screen for me: what is it, and what can I do here?", t) } }
+            is Command.Ask -> when {
+                visible && CommandParser.needsCamera(c.question) -> toScreen(c)
+                visible || service == null -> chat(c.question, null)
+                else -> chat(c.question, service?.screenText())
+            }
+            is Command.WebSearch -> open(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(c.query))), "Searching for ${c.query}.")
+            is Command.OpenApp -> openApp(c.name)
+            Command.ReadScreen, Command.Back, Command.Home, Command.Recents, Command.Notifications, Command.ScrollDown, Command.ScrollUp,
+            is Command.Tap, is Command.Type -> phone { it.perform(c) }
+            else -> toScreen(c)
+        }
+    }
+
+    private fun toScreen(c: Command) {
+        val ctl = controller
+        if (visible && ctl != null) { ctl.run(c); return }
+        if (c == Command.Sos) {
+            ctl?.activity?.setShowWhenLocked(true)
+            if (ctl != null) { ctl.run(c); launch(Intent(app, MainActivity::class.java)); return } // the countdown must not wait for a screen
+        }
+        pending = c
+        launch(Intent(app, MainActivity::class.java))
+    }
+
+    val hasPending get() = pending != null
+    val sosPending get() = pending == Command.Sos
+
+    fun takePending(): Command? = pending.also { pending = null }
+
+    /** The accessibility service may open apps from the background; a normal app may not. */
+    fun launch(i: Intent): Boolean = try {
+        (service ?: controller?.activity ?: app).startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
+    } catch (e: android.content.ActivityNotFoundException) { false } catch (e: SecurityException) { false }
+
+    private fun open(i: Intent, ok: String) { if (launch(i)) say(ok) else say("I could not open that.") }
+
+    private fun phone(f: (AssistantService) -> Unit) {
+        val sv = service
+        if (sv != null) f(sv) else say("To control other apps, say: turn on assistant.")
+    }
+
+    private fun openApp(name: String) {
+        val pm = app.packageManager
+        val list = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        val labels = list.map { it.loadLabel(pm).toString() }
+        val i = com.blindnav.core.AppMatch.best(name, labels) ?: return say("I could not find an app called $name.")
+        val intent = pm.getLaunchIntentForPackage(list[i].activityInfo.packageName) ?: return say("I could not open ${labels[i]}.")
+        open(intent, "Opening ${labels[i]}.")
+    }
+
+    private fun chat(q: String, screen: String?) {
+        if (!s.cloudEnabled || s.backendUrl.isBlank()) { say("Questions need internet. Say: turn on cloud."); return }
+        say("One moment.")
+        Bg.cloud({ say("Still working. The server may be waking up.") }, { backend.chat(q, s.language, history.toList(), screen) }) { r ->
+            r.onSuccess {
+                history += "user" to q; history += "assistant" to it
+                while (history.size > 6) history.removeAt(0)
+                say(it)
+            }.onFailure { say(it.message ?: "Could not answer.") }
+        }
+    }
+
+    fun forget() { history.clear(); pager.start(emptyList()); awaitingSend = false; ultimate = false }
+
+    // ---------- reading aloud in parts ----------
+    /** Speaks the first part of a long text; "more" continues. Returns false if something more important is being said. */
+    fun readAloud(lines: List<String>, p: Priority = Priority.USER): Boolean {
+        if (lines.isEmpty() || !app.alerter.canSpeak(p, true)) return false
+        return speakPart(pager.start(lines), p)
+    }
+
+    private fun speakPart(part: List<String>, p: Priority) =
+        app.alerter.speakLines(if (pager.hasMore) part + "Say more to continue." else part, p, true)
+
+    private fun more() { if (pager.hasMore) speakPart(pager.next(), Priority.USER) else say("That is all.") }
+
+    // ---------- Ultimate Assistant ----------
+    fun switchUltimate(on: Boolean) {
+        ultimate = on; s.ultimate = on
+        when {
+            !on -> { app.alerter.stop(); say("Ultimate Assistant off. I only listen while BlindNav is open.") }
+            service != null -> { service?.resetScreen(); say(ULTIMATE_ON) }
+            else -> {
+                say("One step is needed, once. In the list that opens, find BlindNav, switch it on, and press allow. A sighted person can help. I will speak when it is ready.")
+                launch(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
+                settingUp = true
+            }
+        }
+    }
+
+    private var settingUp = false
+
+    /** Back from the accessibility settings: if BlindNav is still not on, say why that usually is. */
+    fun onReturn() {
+        if (!settingUp) return
+        settingUp = false
+        main.postDelayed({
+            if (service == null && ultimate) say("BlindNav is not switched on yet. If the phone said restricted setting, open BlindNav's app info page, " +
+                "press the three dots at the top right, and choose allow restricted settings. Then say turn on assistant to try again.")
+        }, 1500)
+    }
+
+    fun onServiceReady() { if (ultimate) say(ULTIMATE_ON) else say("BlindNav can now press send for you by voice.") }
+
+    val locked get() = app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    // ---------- S O S in WhatsApp ----------
+    /** Opens the chat with the message typed. With no saved number, WhatsApp asks which chat to use. */
+    fun openWhatsApp(c: Contact?, text: String): Boolean {
+        for (pkg in WHATSAPP) {
+            val tries = if (c == null) listOf(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text))
+            else listOf(Intent(Intent.ACTION_VIEW, Uri.parse(com.blindnav.core.Whatsapp.appUrl(c.number, text))),
+                Intent(Intent.ACTION_VIEW, Uri.parse(com.blindnav.core.Whatsapp.url(c.number, text))))
+            if (tries.any { launch(it.setPackage(pkg)) }) { awaitSend(c); return true }
+        }
+        return false
+    }
+
+    private fun awaitSend(c: Contact?) {
+        prompts = 0
+        awaitingSend = true
+        main.removeCallbacks(remind)
+        val name = c?.name
+        val what = if (service != null) {
+            if (name != null) "WhatsApp is open with your S O S to $name. Say send, or say cancel."
+            else "WhatsApp is open, but no emergency contact is saved. Say tap and the name of a person, then say send."
+        } else (if (name != null) "WhatsApp is open with your S O S to $name. " else "WhatsApp is open. Choose a person. ") +
+            "Press the send button at the bottom right. To send by voice next time, turn on assistant."
+        app.alerter.say(what, Priority.SOS)
+        if (service != null) main.postDelayed(remind, 20_000)
+    }
+
+    private val remind = object : Runnable {
+        override fun run() {
+            if (!awaitingSend) return
+            if (++prompts > 5) { awaitingSend = false; app.alerter.say("S O S was not sent.", Priority.SOS); return }
+            if (!voice.hearing) app.alerter.say("Your S O S is not sent yet. Say send, or say cancel.", Priority.SOS)
+            main.postDelayed(this, 20_000)
+        }
+    }
+
+    private fun send() = phone { sv ->
+        sv.pressSend(onlyWhatsApp = awaitingSend) { sent ->
+            if (sent) { awaitingSend = false; app.alerter.say("Message sent.", Priority.SOS) }
+            else app.alerter.say(if (awaitingSend) "I could not press send. Say send to try again, or say call to ring instead." else "I cannot find a send button here.", Priority.SOS)
+        }
+    }
+
+    fun callFirst(prefix: String) {
+        val first = s.contacts.firstOrNull()
+        if (first == null) { app.alerter.say(prefix + "No emergency contact is saved. Say add contact.", Priority.SOS); return }
+        dial(first, prefix, Priority.SOS)
+    }
+
+    private fun dial(c: Contact, prefix: String, p: Priority) {
+        val granted = ContextCompat.checkSelfPermission(app, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val ok = launch(Intent(if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL, Uri.parse("tel:" + c.number.filter { it.isDigit() || it == '+' })))
+        app.alerter.say(prefix + when { !ok -> "The phone could not start a call."; granted -> "Calling ${c.name}."; else -> "Press call to ring ${c.name}." }, p)
+    }
+
+    private fun savedContact(name: String) = com.blindnav.core.AppMatch.best(name, s.contacts.map { it.name })?.let { s.contacts[it] }
+
+    /** Emergency contacts first, then the phone book. Always asks before ringing: names are easily misheard. */
+    fun callByName(name: String) {
+        val c = savedContact(name) ?: runCatching {
+            val book = mutableListOf<Contact>()
+            val col = android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+            val num = android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
+            app.contentResolver.query(android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI, arrayOf(col, num), null, null, null)?.use {
+                while (it.moveToNext()) book += Contact(it.getString(0).orEmpty(), it.getString(1).orEmpty())
+            }
+            com.blindnav.core.AppMatch.best(name, book.map { it.name })?.let(book::get)
+        }.getOrNull()
+        if (c == null) { say("I could not find $name in your contacts."); return }
+        ask("Call ${c.name}? Say yes or no.") { if (CommandParser.isYes(it)) dial(c, "", Priority.USER) else say("Not calling.") }
+    }
+
+    companion object {
+        val WHATSAPP = listOf("com.whatsapp", "com.whatsapp.w4b")
+        const val ULTIMATE_ON = "Ultimate Assistant is on. I will read your screen and your notifications, and I am always listening. " +
+            "Say open, tap, type, scroll, back or home. Press volume up twice to interrupt me. Say assistant off to stop."
+        const val HELP = "You can say: start guidance. What is in front. Read this. What note is this. Count money. Take me to, and a place. Call, and a name. " +
+            "S O S. Add contact. What time is it. Search for something. Turn on assistant, to control the whole phone. " +
+            "For any question, say BlindNav first, then your question. Say stop to stop anything."
+    }
+}

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import com.blindnav.core.CloudError
 import com.blindnav.core.Fix
 import com.blindnav.core.LatLon
 import com.blindnav.core.Route
@@ -28,6 +29,13 @@ object Bg {
     fun <T> run(work: () -> T, done: (Result<T>) -> Unit) {
         ex.execute { val r = runCatching(work); main.post { done(r) } }
     }
+
+    /** For server calls: silence makes a listener think the app has died, so after 8 s [notice] is called once. */
+    fun <T> cloud(notice: () -> Unit, work: () -> T, done: (Result<T>) -> Unit) {
+        val n = Runnable(notice)
+        main.postDelayed(n, 8000)
+        run(work) { main.removeCallbacks(n); done(it) }
+    }
 }
 
 /** Advisory cloud features only. Obstacle warnings never depend on this. */
@@ -41,7 +49,7 @@ class Backend(private val s: Settings) {
             val c = (URL(base() + path).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 10_000
-                readTimeout = 30_000
+                readTimeout = 60_000
                 setRequestProperty("Content-Type", "application/json")
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 if (auth) setRequestProperty("Authorization", "Bearer " + token())
@@ -50,25 +58,30 @@ class Backend(private val s: Settings) {
             val code = c.responseCode
             val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
             if (code == 401 && auth && retry) { s.token = ""; return http(method, path, body, auth, false, headers) }
-            if (code >= 400) {
-                val msg = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault("Server error $code.")
-                throw BackendException(msg)
-            }
+            if (code >= 400) throw failure(code, text)
             return JSONObject(text)
         } catch (e: IOException) {
-            throw BackendException("Cannot reach the server. Check the internet and the server address.")
+            throw BackendException(CloudError.network(e))
+        } catch (e: org.json.JSONException) {
+            throw BackendException("The server gave an answer I do not understand. Try again later.")
         }
+    }
+
+    private fun failure(status: Int, text: String): BackendException {
+        val e = runCatching { JSONObject(text).getJSONObject("error") }.getOrNull()
+        return BackendException(CloudError.http(status, e?.optString("code"), e?.optString("message")?.ifEmpty { null }))
     }
 
     private fun token(): String {
         if (s.token.isEmpty()) {
             val c = (URL(base() + "/v1/auth/register").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"; connectTimeout = 10_000; readTimeout = 15_000; doOutput = true
+                requestMethod = "POST"; connectTimeout = 10_000; readTimeout = 60_000; doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 if (s.registerKey.isNotEmpty()) setRequestProperty("X-Register-Key", s.registerKey)
                 outputStream.use { it.write("{}".toByteArray()) }
             }
             val text = (if (c.responseCode < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
+            if (c.responseCode >= 500) throw failure(c.responseCode, text)
             if (c.responseCode >= 400) throw BackendException("Could not register with the server. Check the server key in Settings.")
             s.token = JSONObject(text).getString("token")
         }
@@ -93,6 +106,17 @@ class Backend(private val s: Settings) {
         return http("POST", "/v1/vision/ask", JSONObject().put("image", jpeg64(bmp)).put("question", question)
             .put("language", code(lang)).put("history", h)).getString("answer")
     }
+
+    /** A question that needs no photo. [screen] is the text of the current screen, sent only when the user asks about it. */
+    fun chat(message: String, lang: String, history: List<Pair<String, String>>, screen: String?): String {
+        val h = JSONArray(history.takeLast(6).map { JSONObject().put("role", it.first).put("content", it.second.take(2000)) })
+        val b = JSONObject().put("message", message.take(500)).put("language", code(lang)).put("history", h)
+        if (!screen.isNullOrBlank()) b.put("context", screen)
+        return http("POST", "/v1/assistant/chat", b).getString("reply")
+    }
+
+    /** The free server sleeps when unused and takes up to a minute to start. Wake it early, not during an S O S. */
+    fun wake() { runCatching { (URL(base() + "/v1/health").openConnection() as HttpURLConnection).apply { connectTimeout = 10_000; readTimeout = 70_000 }.responseCode } }
 
     fun ocr(bmp: Bitmap, lang: String): String =
         http("POST", "/v1/ocr/read", JSONObject().put("image", jpeg64(bmp)).put("language", code(lang))).getString("text")

@@ -30,8 +30,8 @@ object OcrReader {
 }
 
 /**
- * Banknote classifier. Needs app/src/main/assets/currency.tflite, which is NOT included: it has to be trained
- * (tools/train_currency.py). Labels expected: 10, 20, 50, 100, 200, 500, none.
+ * Banknote classifier. The model is app/src/main/assets/currency.tflite, trained by tools/train_currency.py.
+ * Labels: 10, 20, 50, 100, 200, 500, 2000, none. Used together with the printed text, see core/Rupee.
  */
 class CurrencyClassifier(private val context: Context) {
     val available: Boolean = runCatching { context.assets.list("")?.contains(MODEL) == true }.getOrDefault(false)
@@ -57,15 +57,5 @@ class CurrencyClassifier(private val context: Context) {
         return top.categoryName() to top.score()
     }
 
-    companion object {
-        const val MODEL = "currency.tflite"
-        const val MIN_SCORE = 0.80f
-
-        /** Confidence-gated sentence. Never claims certainty. */
-        fun phrase(label: String, score: Float): String = when {
-            label == "none" -> "I do not see a banknote. Hold one flat in good light and try again."
-            score >= MIN_SCORE -> "Probably $label rupees. Please confirm by feel."
-            else -> "I am not sure which note this is. Hold it flat in good light and try again."
-        }
-    }
+    companion object { const val MODEL = "currency.tflite" }
 }

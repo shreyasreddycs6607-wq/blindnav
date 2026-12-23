@@ -2,18 +2,16 @@ package com.blindnav
 
 import android.annotation.SuppressLint
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import com.blindnav.core.MultiPress
 
 class MainActivity : ComponentActivity() {
     private lateinit var controller: AppController
     private var pendingPermission: ((Boolean) -> Unit)? = null
-    private val multiPress = MultiPress(3, 1500)
+    private val hub get() = (application as BlindNavApp).hub
 
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         pendingPermission?.invoke(result.values.all { it })
@@ -22,6 +20,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (hub.sosPending) setShowWhenLocked(true)
+        val byCommand = hub.hasPending // opened to carry out a spoken command: do not talk over it
         controller = AppController(
             this,
             askPermission = { perms, cb -> pendingPermission = cb; permissionLauncher.launch(perms) },
@@ -30,31 +30,42 @@ class MainActivity : ComponentActivity() {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             },
         )
+        hub.controller = controller
         setContent { AppUi(controller) }
+        if (savedInstanceState == null) window.decorView.postDelayed({ if (hub.visible && !byCommand && !controller.sosCounting) controller.welcome() }, 1500)
     }
 
-    /** Any volume key cancels a running SOS countdown; three volume-down presses start one. Works while the app is open. */
+    override fun onStart() {
+        super.onStart()
+        hub.visible = true
+        hub.start()
+        Bg.run({ Backend(hub.controller!!.settings).wake() }) { }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hub.takePending()?.let { controller.run(it) }
+        hub.onReturn()
+    }
+
+    /** Volume keys, for when the assistant service is not enabled (otherwise it sees them first, in every app). */
     @SuppressLint("RestrictedApi") // known lint false positive on ComponentActivity.dispatchKeyEvent
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val vol = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
-        if (vol && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            if (controller.sosCounting) { controller.cancelSos(); return true }
-            if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && multiPress.press(SystemClock.elapsedRealtime())) {
-                controller.go(Screen.SOS)
-                controller.triggerSos()
-                return true
-            }
-        }
+        if (vol && hub.service == null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && hub.onVolume(event.keyCode)) return true
         return super.dispatchKeyEvent(event)
     }
 
     override fun onStop() {
+        hub.visible = false
         controller.onBackground()
+        setShowWhenLocked(false) // only an S O S may show over the lock screen
         super.onStop()
     }
 
     override fun onDestroy() {
         controller.shutdown()
+        if (hub.controller === controller) hub.controller = null
         super.onDestroy()
     }
 }

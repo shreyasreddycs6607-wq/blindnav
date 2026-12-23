@@ -224,21 +224,6 @@ fun BnRow(label: String, icon: String, value: String? = null, danger: Boolean = 
 }
 
 @Composable
-fun BnTile(label: String, hint: String, icon: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(
-        modifier.heightIn(min = 76.dp).clip(RoundedCornerShape(16.dp)).background(Bn.Card).border(1.dp, Bn.Line, RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        BnIcon(icon, Bn.Neon, 30.dp)
-        androidx.compose.foundation.layout.Column {
-            Hud(label, 16.sp, Bn.Tx)
-            BnText(hint, 12.sp, Bn.Tx2)
-        }
-    }
-}
-
-@Composable
 fun GoldRule(modifier: Modifier = Modifier) = Box(modifier.width(56.dp).size(width = 56.dp, height = 2.dp).background(Bn.Gold))
 
 @Composable

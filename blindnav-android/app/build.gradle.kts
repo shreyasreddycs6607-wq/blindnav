@@ -1,8 +1,14 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// The server address and key live in local.properties (not in git): blindnav.url and blindnav.key.
+val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
+fun quoted(key: String) = "\"" + local.getProperty(key, "") + "\""
 
 android {
     namespace = "com.blindnav"
@@ -12,11 +18,15 @@ android {
         applicationId = "com.blindnav"
         minSdk = 31 // Android 12; decision still open, see README
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 3
+        versionName = "0.5"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // real phones only; keeps the APK smaller
+        buildConfigField("String", "BACKEND_URL", quoted("blindnav.url"))
+        buildConfigField("String", "REGISTER_KEY", quoted("blindnav.key"))
     }
 
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
+    testOptions { unitTests { isIncludeAndroidResources = true; all { it.testLogging { events("passed", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } } } }
     androidResources { noCompress += "tflite" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -42,4 +52,5 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.13")
 }

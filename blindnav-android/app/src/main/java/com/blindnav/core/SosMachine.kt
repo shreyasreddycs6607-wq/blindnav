@@ -37,7 +37,7 @@ class SosMachine(private val countdownSeconds: Int = 5) {
     }
 }
 
-/** Detects N presses of a key within a window (used for triple volume-down = SOS). */
+/** Detects N presses of a key within a window (triple volume-down = SOS, double volume-up = listen). */
 class MultiPress(private val needed: Int = 3, private val windowMs: Long = 1500) {
     private val times = ArrayDeque<Long>()
 

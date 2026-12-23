@@ -1,10 +1,8 @@
 package com.blindnav
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -14,28 +12,30 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.blindnav.core.Command
 import com.blindnav.core.CommandParser
+import com.blindnav.core.Phone
+import com.blindnav.core.Rupee
 import com.blindnav.core.LatLon
 import com.blindnav.core.RouteTracker
-import com.blindnav.core.Script
 import com.blindnav.core.SosMachine
 import com.blindnav.core.SosMessage
-import com.blindnav.core.Whatsapp
 
-enum class Screen { HOME, LIVE, ASK, NAV, READER, CURRENCY, SOS, SETTINGS, PRIVACY }
+enum class Screen { HOME, SETTINGS }
 
-/** All behaviour lives here so the UI stays a thin layer of big buttons. */
+/** Everything that needs the camera, a permission dialog or the location. Speech and phone control live in Hub. */
 class AppController(
-    private val act: ComponentActivity,
+    val activity: ComponentActivity,
     private val askPermission: (Array<String>, (Boolean) -> Unit) -> Unit,
     private val keepScreenOn: (Boolean) -> Unit,
 ) {
-    private val app = act.application as BlindNavApp
+    private val act get() = activity
+    private val app = activity.application as BlindNavApp
+    private val hub = app.hub
     val settings = app.settings
     val alerter = app.alerter
     private val backend = Backend(settings)
     private val camera = app.camera
-    private val voice = VoiceInput(act, settings, alerter)
     private val location = LocationProvider(act)
+    private val sosLocation = LocationProvider(act) // separate, so an S O S never stops the navigation listener
     private val currency by lazy { CurrencyClassifier(act) }
     private val main = Handler(Looper.getMainLooper())
     private val sos = SosMachine(5)
@@ -44,12 +44,15 @@ class AppController(
 
     var screen by mutableStateOf(Screen.HOME)
         private set
-    var status by mutableStateOf("")
-        private set
+    var status: String
+        get() = hub.status
+        private set(v) { hub.status = v }
     val liveOn get() = app.liveOn // owned by the app/service so it survives the screen closing
     var navOn by mutableStateOf(false)
         private set
     var sosActive by mutableStateOf(false)
+        private set
+    var sosStartedMs = 0L
         private set
 
     private val sosTick = object : Runnable {
@@ -63,10 +66,50 @@ class AppController(
         }
     }
 
-    fun go(s: Screen) {
-        screen = s; status = ""
-        // Ask now, not during an emergency: SOS needs the location and the phone-call permission.
-        if (s == Screen.SOS) ensure(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.CALL_PHONE)) { }
+    fun go(s: Screen) { screen = s; status = "" }
+
+    /** First start: permissions once, up front (never during an emergency), then one emergency contact, all by voice. */
+    fun welcome() {
+        if (settings.welcomed) {
+            ensureMic { say("BlindNav ready. Say a command, or say help.") }
+            return
+        }
+        say("Welcome to BlindNav. I work by voice. Please allow the permissions that appear now: microphone, camera, location, phone and notifications. " +
+            "Press allow for each one.")
+        val all = buildList {
+            add(Manifest.permission.RECORD_AUDIO); add(Manifest.permission.CAMERA)
+            add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION); add(Manifest.permission.CALL_PHONE)
+            if (android.os.Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        askPermission(all.toTypedArray()) {
+            settings.welcomed = true
+            if (settings.cloudEnabled) say("Thank you. Photos and questions you ask about go to an online A I. Say turn off cloud to stop that.")
+            hub.afterSpeech { if (settings.contacts.isEmpty()) addContact() else say("Ready. Say help to hear what I can do.") }
+        }
+    }
+
+    fun ensureMic(then: () -> Unit) = ensure(arrayOf(Manifest.permission.RECORD_AUDIO), then)
+
+    /** Name, number and a yes, all spoken. */
+    fun addContact() = ensureMic {
+        hub.ask("Who should I contact in an emergency? Say the name after the beep.") { name -> askNumber(name.trim(), 3) }
+    }
+
+    private fun askNumber(name: String, tries: Int) {
+        hub.ask("Say the ten digit mobile number of $name after the beep.") { spoken ->
+            val n = Phone.normalise(spoken)
+            when {
+                n == null && tries > 1 -> { say("That was not a full phone number."); hub.afterSpeech { askNumber(name, tries - 1) } }
+                n == null -> say("I could not get the number. Say add contact to try again.")
+                else -> hub.ask("$name, ${n.drop(1).toList().joinToString(" ")}. Is that right? Say yes or no.") { a ->
+                    if (CommandParser.isYes(a)) {
+                        settings.contacts = settings.contacts.filter { it.number != n } + Contact(name, n)
+                        say("Saved. $name will get your S O S. Say help to hear what I can do.")
+                    } else if (tries > 1) { say("Let us try the number again."); hub.afterSpeech { askNumber(name, tries - 1) } }
+                    else say("Not saved. Say add contact to try again.")
+                }
+            }
+        }
     }
 
     private fun say(text: String, p: Priority = Priority.USER) { status = text; alerter.say(text, p) }
@@ -75,15 +118,30 @@ class AppController(
 
     private fun needCloud(what: String): Boolean {
         if (cloudReady()) return true
-        say("$what needs internet. Turn on cloud features and set the server address in Settings.")
+        say("$what needs internet. Say: turn on cloud.")
         return false
     }
 
     private fun ensure(perms: Array<String>, then: () -> Unit) {
         val missing = perms.filter { ContextCompat.checkSelfPermission(act, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) then()
-        else askPermission(missing.toTypedArray()) { ok -> if (ok) then() else say("Permission is needed. Allow it in the phone's app settings.") }
+        else askPermission(missing.toTypedArray()) { ok -> if (ok) then() else refused(missing) }
     }
+
+    /** After two refusals Android stops showing the question, so the only way left is the settings page. */
+    private fun refused(perms: List<String>) {
+        val name = when (perms.first()) {
+            Manifest.permission.RECORD_AUDIO -> "microphone"
+            Manifest.permission.CAMERA -> "camera"
+            Manifest.permission.READ_CONTACTS -> "contacts"
+            else -> "precise location"
+        }
+        if (perms.any { act.shouldShowRequestPermissionRationale(it) }) { say("I need the $name for this. Try again and press allow."); return }
+        say("The $name permission is off. I am opening BlindNav's settings page. Choose permissions, then $name, then allow.")
+        hub.launch(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", act.packageName, null)))
+    }
+
+    private val waking = { say("Still working. The server may be waking up.") }
 
     // ---------- camera ----------
     private fun ensureCamera(then: () -> Unit) = ensure(arrayOf(Manifest.permission.CAMERA)) {
@@ -142,7 +200,7 @@ class AppController(
         if (!needCloud("Scene description")) return
         say("Looking.")
         withFrame { f ->
-            Bg.run({ backend.scene(f, settings.language) }) { r ->
+            Bg.cloud(waking, { backend.scene(f, settings.language) }) { r ->
                 releaseCameraIfIdle()
                 r.onSuccess { say(it) }.onFailure { say(it.message ?: "Could not describe the scene.") }
             }
@@ -152,13 +210,12 @@ class AppController(
     fun askQuestion(question: String? = null) {
         if (!needCloud("Questions")) return
         if (question == null) {
-            say("Ask your question after the beep.")
-            voice.listen({ askQuestion(it) }, { say(it) })
+            hub.ask("Ask your question after the beep.") { askQuestion(it) }
             return
         }
         say("Looking.")
         withFrame { f ->
-            Bg.run({ backend.ask(f, question, settings.language, history.toList()) }) { r ->
+            Bg.cloud(waking, { backend.ask(f, question, settings.language, history.toList()) }) { r ->
                 releaseCameraIfIdle()
                 r.onSuccess {
                     history += "user" to question; history += "assistant" to it
@@ -176,50 +233,69 @@ class AppController(
             withFrame { f ->
                 val tag = settings.language
                 val indic = tag.startsWith("kn") || tag.startsWith("te")
-                fun finish(t: String) { releaseCameraIfIdle(); status = t.take(400); alerter.speakLong(t, Script.languageTag(t)) }
+                fun finish(t: String) { releaseCameraIfIdle(); status = t.take(400); hub.readAloud(t.lines().filter { it.isNotBlank() }) }
                 fun nothing() { releaseCameraIfIdle(); say("I could not find any text. Move closer, hold steady, and try again.") }
-                fun cloud(onFail: () -> Unit) {
-                    if (!cloudReady()) { onFail(); return }
-                    Bg.run({ backend.ocr(f, tag) }) { r -> r.onSuccess { if (it.isBlank()) onFail() else finish(it) }.onFailure { onFail() } }
+                // onFail gets the reason the server could not read it, or null if there was simply no text.
+                fun cloud(onFail: (String?) -> Unit) {
+                    if (!cloudReady()) { onFail(null); return }
+                    Bg.cloud(waking, { backend.ocr(f, tag) }) { r -> r.onSuccess { if (it.isBlank()) onFail(null) else finish(it) }.onFailure { onFail(it.message) } }
                 }
                 fun local(onFail: () -> Unit) = OcrReader.read(f) { t -> if (t.isBlank()) onFail() else finish(t) }
-                if (indic) cloud { if (!cloudReady()) say("Kannada and Telugu reading needs cloud features. Turn them on in Settings.") else nothing() }
+                if (indic) cloud { why ->
+                    if (cloudReady() && why == null) nothing()
+                    else { releaseCameraIfIdle(); say(why ?: "Kannada and Telugu reading needs internet. Say: turn on cloud.") }
+                }
                 else local { cloud { nothing() } }
             }
         }, 2500)
     }
 
     // ---------- currency ----------
-    fun readCurrency() {
+    /** Looks at up to three frames. Each one is checked by the printed text and by the trained model, both on the phone. */
+    fun readCurrency() { total = null; lookAtNote() }
+
+    /** Adding up notes one by one; null when not counting. */
+    private var total: Int? = null
+
+    private fun lookAtNote() {
         say("Hold the note flat in front of the camera.")
-        main.postDelayed({
-            withFrame { f ->
-                val r = currency.classify(f)
+        main.postDelayed({ checkNote(3) }, 2000)
+    }
+
+    private fun checkNote(tries: Int): Unit = withFrame { f ->
+        OcrReader.read(f) { text ->
+            Bg.run({ currency.classify(f) }) { r ->
+                val phrase = Rupee.phrase(Rupee.fromText(text), r.getOrNull())
                 when {
-                    r != null -> { releaseCameraIfIdle(); say(CurrencyClassifier.phrase(r.first, r.second)) }
+                    phrase != null -> {
+                        releaseCameraIfIdle()
+                        val v = Rupee.value(Rupee.fromText(text), r.getOrNull())
+                        val t = total
+                        if (t == null) say(phrase)
+                        else if (v == null) say("$phrase Not added. The total is still $t.")
+                        else { total = t + v; say("$v rupees. Total ${t + v}. Say next note, or say stop.") }
+                    }
+                    tries > 1 -> main.postDelayed({ checkNote(tries - 1) }, 700)
                     cloudReady() -> Bg.run({
                         backend.ask(f, "Which Indian rupee banknote is this? Reply with only the denomination in rupees, or say you are not sure.", "en-IN")
                     }) { res ->
                         releaseCameraIfIdle()
-                        res.onSuccess { say("Cloud guess: $it. Please confirm by feel.") }.onFailure { say(it.message ?: "Could not check the note.") }
+                        say(res.fold({ "Online guess: $it Please confirm by feel." }, { "I am not sure which note this is. Hold it flat in good light and try again." }))
                     }
-                    else -> { releaseCameraIfIdle(); say("The currency model is not installed and cloud features are off. See the README to train or enable it.") }
+                    else -> { releaseCameraIfIdle(); say("I am not sure which note this is. Hold it flat in good light and try again.") }
                 }
             }
-        }, 1500)
+        }
     }
 
     // ---------- navigation ----------
-    fun navigateByVoice() {
-        say("Say where you want to go, after the beep.")
-        voice.listen({ navigateTo(it) }, { say(it) })
-    }
-
     fun navigateTo(dest: String) {
         if (!needCloud("Navigation")) return
         ensure(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            if (!location.enabled) { say("Location is turned off on this phone. Turn it on in the quick settings, then ask again."); return@ensure }
+            stopNavigation(silent = true)
             say("Searching for $dest.")
-            Bg.run({ backend.search(dest, location.lastKnown()) }) { r ->
+            Bg.cloud(waking, { backend.search(dest, location.lastKnown()) }) { r ->
                 r.onFailure { say(it.message ?: "Search failed.") }
                 r.onSuccess { list ->
                     val p = list.firstOrNull() ?: return@onSuccess say("I could not find $dest.")
@@ -227,15 +303,18 @@ class AppController(
                     val here = location.lastKnown()
                     if (here != null) planRoute(here, p.pos) else {
                         say("Waiting for a GPS signal. Stay outdoors.")
-                        location.start { fix -> location.stop(); planRoute(fix.pos, p.pos) }
+                        location.start { fix -> main.removeCallbacks(noGps); location.stop(); planRoute(fix.pos, p.pos) }
+                        main.postDelayed(noGps, 60_000)
                     }
                 }
             }
         }
     }
 
+    private val noGps = Runnable { location.stop(); say("I still have no GPS signal. Go outside, away from tall buildings, and ask again.") }
+
     private fun planRoute(from: LatLon, to: LatLon) {
-        Bg.run({ backend.route(from, to) }) { r ->
+        Bg.cloud(waking, { backend.route(from, to) }) { r ->
             r.onFailure { say(it.message ?: "Could not plan a route.") }
             r.onSuccess { (route, meters) ->
                 tracker = RouteTracker(route)
@@ -250,6 +329,7 @@ class AppController(
     }
 
     fun stopNavigation(silent: Boolean = false) {
+        main.removeCallbacks(noGps)
         location.stop(); tracker = null; setNav(false)
         if (!silent) say("Navigation stopped.")
     }
@@ -259,6 +339,9 @@ class AppController(
         val o = sos.trigger()
         if (o is SosMachine.Out.Say) {
             sosActive = true
+            sosStartedMs = android.os.SystemClock.elapsedRealtime()
+            Bg.run({ backend.wake() }) { } // so the live link has a chance to be ready in time
+            sosLocation.start { } // use the countdown to get a fresh position
             say(o.text, Priority.SOS)
             main.postDelayed(sosTick, 1000)
         }
@@ -268,6 +351,7 @@ class AppController(
         val o = sos.cancel()
         main.removeCallbacks(sosTick)
         sosActive = false
+        sosLocation.stop()
         if (o is SosMachine.Out.Say) say(o.text, Priority.SOS)
     }
 
@@ -275,38 +359,27 @@ class AppController(
 
     private fun fireSos() {
         val contacts = settings.contacts
-        if (contacts.isEmpty()) {
-            say("S O S could not be sent: no emergency contact is saved. Add one in Settings.", Priority.SOS)
-            return
-        }
         say("Sending S O S.", Priority.SOS)
-        val here = location.lastKnown()
         val hours = settings.shareHours
-        val first = contacts.first()
-
-        fun callFirst(prefix: String) {
-            val uri = Uri.parse("tel:" + first.number)
-            val granted = ContextCompat.checkSelfPermission(act, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-            runCatching { act.startActivity(Intent(if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri)) }
-            say(prefix + (if (granted) "Calling ${first.name}." else "Press call to ring ${first.name}."), Priority.SOS)
-        }
+        val first = contacts.firstOrNull()
 
         // Runs once: either when the live link is ready, or after 4 s without it. An emergency must not wait on the network.
         val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
         fun deliver(liveUrl: String?) {
             if (!delivered.compareAndSet(false, true)) return
-            if (cloudReady()) { // text every contact from the server, in parallel; its result is spoken a little later
+            val here = sosLocation.lastKnown()
+            sosLocation.stop()
+            if (cloudReady() && contacts.isNotEmpty()) { // text the contacts from the server too, if it can send texts
                 val serverText = SosMessage.build(here, liveUrl, hours, includeLocation = false)
-                Bg.run({ backend.notifySos(contacts.map { it.number }, here, serverText) }) { r ->
-                    val note = r.fold({ "Text alert sent to ${it.size}." }, { "Text alert failed." })
-                    main.postDelayed({ say(note, Priority.SOS) }, 7000)
+                Bg.run({ backend.notifySos(contacts.take(5).map { it.number }, here, serverText) }) { r ->
+                    status = r.fold({ "Text alert sent to ${it.size}." }, { "Text alerts are not available: ${it.message}" }) // shown, not spoken: it would talk over "say send"
                 }
             }
-            val opened = settings.sosMethod == "whatsapp" && openWhatsApp(first, SosMessage.build(here, liveUrl, hours))
-            if (opened) {
-                val live = if (liveUrl != null) " Your live location is being shared for $hours hours." else " Live location is not available."
-                say("WhatsApp is open with your message to ${first.name}. Find the send button at the bottom right and press it.$live", Priority.SOS)
-            } else callFirst(if (settings.sosMethod == "whatsapp") "WhatsApp is not installed. " else "")
+            val message = SosMessage.build(here, liveUrl, hours)
+            // WhatsApp cannot be used behind the lock screen, but a call can.
+            if (hub.locked && first != null) hub.callFirst("The phone is locked, so I am calling instead. ")
+            else if (settings.sosMethod == "whatsapp") { if (!hub.openWhatsApp(first, message)) hub.callFirst("WhatsApp could not be opened. ") }
+            else hub.callFirst("")
         }
 
         if (cloudReady()) {
@@ -318,15 +391,6 @@ class AppController(
                 }.onFailure { deliver(null) }
             }
         } else deliver(null)
-    }
-
-    private fun openWhatsApp(c: Contact, text: String): Boolean {
-        val uri = Uri.parse(Whatsapp.url(c.number, text))
-        for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) { // WhatsApp, WhatsApp Business
-            try { act.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg)); return true }
-            catch (e: android.content.ActivityNotFoundException) { }
-        }
-        return false
     }
 
     val sharing get() = app.share.active
@@ -345,24 +409,26 @@ class AppController(
     }
 
     // ---------- voice commands ----------
-    fun voiceCommand() {
-        say("Listening.")
-        ensure(arrayOf(Manifest.permission.RECORD_AUDIO)) { voice.listen({ run(CommandParser.parse(it)) }, { say(it) }) }
-    }
-
+    /** Only commands that need this screen. Hub answers everything else and brings the app to the front first. */
     fun run(c: Command) {
         when (c) {
-            Command.StartGuidance -> if (!liveOn) toggleLive()
-            Command.StopGuidance -> { if (liveOn) toggleLive(); if (navOn) stopNavigation(silent = true); alerter.stop(); status = "Stopped." }
-            Command.Read -> { go(Screen.READER); readText() }
-            Command.Currency -> { go(Screen.CURRENCY); readCurrency() }
-            Command.Describe -> { go(Screen.ASK); describeScene() }
-            Command.Sos -> { go(Screen.SOS); triggerSos() }
-            Command.CancelSos -> cancelSos()
-            Command.StopSharing -> stopSharing()
-            Command.Repeat -> alerter.repeatLast()
-            is Command.Navigate -> { go(Screen.NAV); navigateTo(c.destination) }
-            is Command.Ask -> { go(Screen.ASK); askQuestion(c.question) }
+            Command.StartGuidance -> if (liveOn) say("Guidance is already running.") else toggleLive()
+            Command.StopGuidance -> { if (liveOn) toggleLive(); stopNavigation(silent = true); alerter.stop()
+                total?.let { say("Counting finished. Total $it rupees.") } ?: run { status = "Stopped." }
+                total = null }
+            Command.Read -> readText()
+            Command.Currency -> readCurrency()
+            Command.CountNotes -> { total = 0; lookAtNote() }
+            Command.NextNote -> { if (total == null) total = 0; lookAtNote() }
+            Command.NoteTotal -> say(total?.let { "The total is $it rupees." } ?: "You are not counting. Say count money.")
+            is Command.CallName -> ensure(arrayOf(Manifest.permission.READ_CONTACTS)) { hub.callByName(c.name) }
+            Command.Describe -> describeScene()
+            Command.Sos -> { go(Screen.HOME); triggerSos() }
+            Command.AddContact -> addContact()
+            Command.OpenSettings -> { go(Screen.SETTINGS); say("Settings are open. A sighted person can help here. You can also say: speak Kannada, faster, slower, or add contact.") }
+            is Command.Navigate -> navigateTo(c.destination)
+            is Command.Ask -> askQuestion(c.question)
+            else -> hub.handle(c)
         }
     }
 
@@ -387,7 +453,7 @@ class AppController(
     fun deleteAllData() {
         stopNavigation(silent = true)
         app.share.stop()
-        settings.clearAll(); history.clear()
+        settings.clearAll(); history.clear(); hub.forget()
         say("All saved settings, contacts and the server login were deleted.")
     }
 
@@ -395,6 +461,6 @@ class AppController(
     fun shutdown() {
         if (navOn) stopNavigation(silent = true)
         if (!liveOn) camera.stop()
-        location.stop(); voice.cancel()
+        location.stop(); sosLocation.stop()
     }
 }
