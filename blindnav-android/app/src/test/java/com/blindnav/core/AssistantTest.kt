@@ -136,4 +136,46 @@ class AssistantTest {
         assertEquals(CloudError.WAKING, CloudError.network(java.net.SocketTimeoutException()))
         assertEquals(CloudError.OFFLINE, CloudError.network(java.net.UnknownHostException()))
     }
+
+    @Test fun gettingAroundCommands() {
+        val p = CommandParser::parse
+        assertEquals(Command.WhereAmI, p("Where am I?")); assertEquals(Command.WayOut, p("take me out"))
+        assertEquals(Command.Navigate("home"), p("take me home")); assertEquals(Command.Home, p("go home"))
+        assertEquals(Command.Find("door"), p("find the door")); assertEquals(Command.Find("keys"), p("where is my keys"))
+        assertEquals(Command.Navigate("pharmacy"), p("find the nearest pharmacy"))
+        assertEquals(Command.SavePlace("home"), p("save this place as Home")); assertEquals(Command.SaveWay("kitchen"), p("save the way as kitchen"))
+        assertEquals(Command.RecordWay, p("remember the way")); assertEquals(Command.WhichWay, p("which way"))
+        assertEquals(Command.Sos, p("SOS")); assertEquals(Command.StopGuidance, p("stop"))
+    }
+
+    @Test fun wayIsLearnedAndPlayedBack() {
+        val r = WayRecorder()
+        repeat(12) { r.step(if (it == 5) 60.0 else 355.0 + it % 3 * 5) } // around north, with one sway
+        repeat(6) { r.step(92.0) }
+        val legs = Way.decode(Way.encode(r.finish()))
+        assertEquals(listOf(12, 6), legs.map { it.steps })
+        assertTrue(kotlin.math.abs(Way.turn(0.0, legs[0].heading)) < 6)
+
+        val f = WayFollower(legs, "door")
+        assertEquals("Turn around.", f.heading(180.0, 0)); assertNull(f.heading(180.0, 1000))
+        assertNull("steps in the wrong direction do not count", f.step())
+        assertEquals("Straight, 12 steps.", f.heading(5.0, 4000))
+        val first = (1..12).mapNotNull { f.step() }
+        assertEquals(listOf("Five more steps.", "Stop."), first)
+        assertEquals("Turn right.", f.heading(0.0, 9000)); assertEquals("Straight, 6 steps.", f.heading(90.0, 9500))
+        val end = (1..6).mapNotNull { f.step() }
+        assertTrue(end.single().startsWith("You should be at door")); assertTrue(f.done)
+
+        assertEquals(listOf(6, 12), Way.reverse(legs).map { it.steps })
+        assertEquals("Turn left.", WayFollower(Way.reverse(legs), "start").heading(0.0, 0)) // back means west first
+    }
+
+    @Test fun offRouteAsksForANewRouteAndPointsAhead() {
+        val a = LatLon(12.9700, 77.5900); val b = LatLon(12.9720, 77.5900)
+        val t = RouteTracker(Route(listOf(Step("Walk north.", a), Step("Arrive.", b)), listOf(a, b)))
+        assertEquals(b, t.ahead(a))
+        repeat(3) { t.update(Fix(LatLon(12.9710, 77.5910), 5f)) }
+        assertTrue(t.offRoute)
+        assertEquals("Walk on MG Road.", RouteTracker.plain("Walk northeast on MG Road."))
+    }
 }

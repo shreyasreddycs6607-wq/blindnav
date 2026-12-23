@@ -316,3 +316,11 @@ def test_gemini_request_and_failure_log_without_key(monkeypatch, capsys):
     assert ask().status_code == 502
     log = capsys.readouterr().out
     assert "gemini answered 429: quota exceeded" in log and "very-secret" not in log
+
+
+def test_where_gives_short_address():
+    fake(lambda req: httpx.Response(200, json={"display_name": "12, MG Road, Ashok Nagar, Bengaluru, Karnataka, 560001, India"}))
+    assert client.get("/v1/nav/where?lat=12.97&lon=77.6", headers=auth()).json() == {"address": "12, MG Road, Ashok Nagar, Bengaluru"}
+    fake(lambda req: httpx.Response(200, json={"error": "Unable to geocode"}))
+    assert client.get("/v1/nav/where?lat=0&lon=0", headers=auth()).status_code == 404
+    assert client.get("/v1/nav/where?lat=99&lon=0", headers=auth()).status_code == 400

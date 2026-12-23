@@ -26,6 +26,18 @@ class RouteTracker(
     var arrived = false
         private set
 
+    /** The user left the route: the caller should plan a new one from here. */
+    var offRoute = false
+        private set
+
+    /** A point some metres ahead on the route, to face towards. */
+    fun ahead(pos: LatLon): LatLon? {
+        val p = route.path
+        if (p.size < 2) return p.lastOrNull()
+        val seg = (0 until p.size - 1).minByOrNull { Geo.distanceToSegmentM(pos, p[it], p[it + 1]) }!!
+        return p.drop(seg + 1).firstOrNull { Geo.distanceM(pos, it) >= 10 } ?: p.last()
+    }
+
     /** Returns text to speak, or null. Call once per fix. */
     fun update(fix: Fix): String? {
         if (arrived || route.steps.isEmpty()) return null
@@ -45,7 +57,7 @@ class RouteTracker(
 
         if (Geo.distanceToPathM(fix.pos, route.path) > offRouteM) {
             offCount++
-            if (offCount == offRouteFixes) return "You may be off the route. Stop and wait for new directions."
+            if (offCount == offRouteFixes) { offRoute = true; return "You may be off the route. Stop and wait for new directions." }
             return null
         }
         offCount = 0
@@ -58,12 +70,15 @@ class RouteTracker(
         // speak the tightest applicable threshold once per step
         val tightest = THRESHOLDS.filter { d <= it }.minOrNull() ?: return null
         if (!announced.add(idx to tightest)) return null
-        return "In ${roundM(d)} metres, ${step.instruction.replaceFirstChar { it.lowercase() }}"
+        return "In ${roundM(d)} metres, ${plain(step.instruction).replaceFirstChar { it.lowercase() }}"
     }
 
     private fun roundM(d: Double) = if (d >= 50) (d / 10).toInt() * 10 else (d / 5).toInt().coerceAtLeast(1) * 5
 
     companion object {
         val THRESHOLDS = listOf(100, 30)
+
+        /** "Walk east" means nothing without sight of a map; the facing guide gives the direction instead. */
+        fun plain(s: String) = s.replace(Regex("^(Walk|Head) (north|south|east|west)(east|west)?\\b", RegexOption.IGNORE_CASE), "Walk")
     }
 }

@@ -14,7 +14,14 @@ import com.blindnav.core.Command
 import com.blindnav.core.CommandParser
 import com.blindnav.core.Phone
 import com.blindnav.core.Rupee
+import com.blindnav.core.Fix
+import com.blindnav.core.Geo
 import com.blindnav.core.LatLon
+import com.blindnav.core.Leg
+import com.blindnav.core.Turner
+import com.blindnav.core.Way
+import com.blindnav.core.WayFollower
+import com.blindnav.core.WayRecorder
 import com.blindnav.core.RouteTracker
 import com.blindnav.core.SosMachine
 import com.blindnav.core.SosMessage
@@ -36,6 +43,8 @@ class AppController(
     private val camera = app.camera
     private val location = LocationProvider(act)
     private val sosLocation = LocationProvider(act) // separate, so an S O S never stops the navigation listener
+    private val hereLocation = LocationProvider(act) // one-off "where am I" questions
+    private val motion = Motion(act)
     private val currency by lazy { CurrencyClassifier(act) }
     private val main = Handler(Looper.getMainLooper())
     private val sos = SosMachine(5)
@@ -81,7 +90,7 @@ class AppController(
             }
             return
         }
-        say("Welcome to BlindNav. I work by voice. Please allow the permissions that appear now: microphone, camera, location, phone and notifications. " +
+        say("Welcome to BlindNav. I work by voice. Please allow the permissions that appear now: microphone, camera, location, phone, physical activity and notifications. " +
             "Press allow for each one.")
         askAll()
     }
@@ -91,6 +100,7 @@ class AppController(
         val all = buildList {
             add(Manifest.permission.RECORD_AUDIO); add(Manifest.permission.CAMERA)
             add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION); add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.ACTIVITY_RECOGNITION)
             if (android.os.Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }
         askPermission(all.toTypedArray()) {
@@ -146,6 +156,7 @@ class AppController(
             Manifest.permission.RECORD_AUDIO -> "microphone"
             Manifest.permission.CAMERA -> "camera"
             Manifest.permission.READ_CONTACTS -> "contacts"
+            Manifest.permission.ACTIVITY_RECOGNITION -> "physical activity"
             else -> "precise location"
         }
         if (perms.any { act.shouldShowRequestPermissionRationale(it) }) { say("I need the $name for this. Try again and press allow."); return }
@@ -164,7 +175,7 @@ class AppController(
     private fun releaseCameraIfIdle() { if (!liveOn) camera.stop() }
 
     /** Called when the screen leaves the foreground: a screen-bound camera would stop anyway, so reset our state. */
-    fun onBackground() { if (!liveOn) camera.stop() }
+    fun onBackground() { seeking = 0; stopMoving(); if (!liveOn) camera.stop() }
 
     private fun syncService() = GuidanceService.sync(act)
 
@@ -300,48 +311,207 @@ class AppController(
         }
     }
 
-    // ---------- navigation ----------
-    fun navigateTo(dest: String) {
-        if (!needCloud("Navigation")) return
-        ensure(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) {
-            if (!location.enabled) { say("Location is turned off on this phone. Turn it on in the quick settings, then ask again."); return@ensure }
-            stopNavigation(silent = true)
-            say("Searching for $dest.")
-            Bg.cloud(waking, { backend.search(dest, location.lastKnown()) }) { r ->
-                r.onFailure { say(it.message ?: "Search failed.") }
-                r.onSuccess { list ->
-                    val p = list.firstOrNull() ?: return@onSuccess say("I could not find $dest.")
-                    say("Found ${p.name}. Planning a walking route.")
-                    val here = location.lastKnown()
-                    if (here != null) planRoute(here, p.pos) else {
-                        say("Waiting for a GPS signal. Stay outdoors.")
-                        location.start { fix -> main.removeCallbacks(noGps); location.stop(); planRoute(fix.pos, p.pos) }
-                        main.postDelayed(noGps, 60_000)
+    // ---------- finding things and getting out of a room ----------
+    private var seeking = 0 // id of the current search; 0 = none
+    private var seekId = 0
+
+    /** Looks again and again and says where the thing is, until "stop" or [LOOKS] photos. */
+    private fun find(target: String) {
+        if (!needCloud("Finding things")) return
+        seeking = ++seekId
+        say("Looking for $target. Hold the phone upright and turn slowly. Say stop when you have it.")
+        val id = seeking
+        hub.afterSpeech { look(target, id, LOOKS) }
+    }
+
+    private fun look(target: String, id: Int, left: Int) {
+        if (seeking != id) return
+        withFrame { f ->
+            Bg.cloud(waking, { backend.ask(f, "I want to reach: ${target.take(80)}. If you see it, give its clock direction (12 is straight ahead, 3 is right, 9 is left), " +
+                "roughly how many steps away, and what stands in between. For a door also say if it is open or closed and on which side the handle is. " +
+                "If you do not see it, say so and say which way to turn. One short sentence.", settings.language) }) { r ->
+                releaseCameraIfIdle()
+                if (seeking != id) return@cloud
+                r.onFailure {
+                    seeking = 0
+                    say((it.message ?: "I could not look.") + " You can also teach me ways that work without internet: say remember the way, walk it once, then say save the way.")
+                }.onSuccess {
+                    say(it)
+                    hub.afterSpeech {
+                        if (seeking != id) return@afterSpeech
+                        if (left <= 1) { seeking = 0; say("I have stopped looking. Say find $target to look again.") }
+                        else main.postDelayed({ look(target, id, left - 1) }, 1500)
                     }
                 }
             }
         }
     }
 
-    private val noGps = Runnable { location.stop(); say("I still have no GPS signal. Go outside, away from tall buildings, and ask again.") }
+    private fun wayOut() {
+        val known = settings.ways.keys.firstOrNull { it in OUT }
+        if (known != null) follow(known, settings.ways.getValue(known)) else find("the door or exit of this room")
+    }
 
-    private fun planRoute(from: LatLon, to: LatLon) {
-        Bg.cloud(waking, { backend.route(from, to) }) { r ->
+    private fun named(name: String, question: String, then: (String) -> Unit) {
+        if (name.isNotBlank()) then(name.removePrefix("the ").trim()) else hub.ask(question) { then(it.lowercase().removePrefix("the ").trim().trimEnd('.')) }
+    }
+
+    // ---------- remembered indoor ways: steps and turns, no internet, no GPS ----------
+    private var recorder: WayRecorder? = null
+    private var follower: WayFollower? = null
+    private var lastWay: List<Leg> = emptyList()
+
+    private fun ensureSteps(then: () -> Unit) = ensure(arrayOf(Manifest.permission.ACTIVITY_RECOGNITION), then)
+
+    private fun stopMoving() {
+        if (recorder == null && follower == null && facing == null) return
+        recorder = null; follower = null; facing = null
+        motion.stop(); keepScreenOn(liveOn)
+    }
+
+    private fun recordWay() = ensureSteps {
+        stopMoving()
+        val r = WayRecorder()
+        if (!motion.start(onStep = { r.step(motion.heading) })) { say("This phone has no step sensor or compass, so I cannot learn ways."); return@ensureSteps }
+        recorder = r; keepScreenOn(true)
+        say("Learning the way. Hold the phone in front of you, pointing where you walk. Walk it now, with help if you need it. At the end say: save the way as, and a name.")
+    }
+
+    private fun saveWay(name: String) {
+        val r = recorder ?: return say("I am not learning a way. Say remember the way first.")
+        val legs = r.finish()
+        stopMoving()
+        if (r.steps < 3) { say("I counted almost no steps, so nothing was saved. Try again."); return }
+        settings.ways = settings.ways + (name to legs); lastWay = legs
+        say("Saved the way to $name: ${r.steps} steps, ${legs.size - 1} turns. Start from the same spot and say take me to $name. Say take me back to return now.")
+    }
+
+    private fun follow(name: String, legs: List<Leg>) = ensureSteps {
+        stopMoving()
+        val w = WayFollower(legs, name)
+        val out = { t: String? -> if (t != null) say(t, Priority.NAV); if (w.done) { lastWay = legs; stopMoving() } }
+        say("The way to $name, about ${legs.sumOf { it.steps }} steps. Stand where you started when I learned it. Hold the phone in front of you and use your cane: I cannot see obstacles this way.")
+        hub.afterSpeech {
+            if (!motion.start(onStep = { if (follower === w) out(w.step()) }, onHeading = { h ->
+                    if (follower === w && !alerter.speaking) out(w.heading(h, android.os.SystemClock.elapsedRealtime()))
+                })) { say("This phone has no step sensor or compass."); return@afterSpeech }
+            follower = w; keepScreenOn(true)
+        }
+    }
+
+    // ---------- where am I, saved places ----------
+    private fun ensurePlace(then: () -> Unit) = ensure(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+        if (location.enabled) then() else say("Location is turned off on this phone. Turn it on in the quick settings, then ask again.")
+    }
+
+    private fun about(f: Fix) = "Exact to about ${f.accuracyM.toInt().coerceAtLeast(5)} metres."
+
+    private fun whereAmI() = ensurePlace {
+        say("Checking.")
+        hereLocation.now { f ->
+            if (f == null) { say(NO_FIX); return@now }
+            val near = settings.places.minByOrNull { Geo.distanceM(f.pos, it.value) }?.takeIf { Geo.distanceM(f.pos, it.value) <= maxOf(50f, f.accuracyM) }?.key
+            val here = near?.let { "You are at or near $it. " }.orEmpty()
+            if (!cloudReady()) { say(here.ifEmpty { "I have your position, but naming the street needs internet. Say: turn on cloud. " } + about(f)); return@now }
+            Bg.cloud(waking, { backend.where(f.pos) }) { r ->
+                say(here + r.fold({ "The address is $it. ${about(f)}" }, { it.message ?: "I could not look up the address." }))
+            }
+        }
+    }
+
+    private fun savePlace(name: String) = ensurePlace {
+        say("Checking where you are.")
+        hereLocation.now { f ->
+            if (f == null || f.accuracyM > 100) { say("Your position is too vague to save. Go near a window or outside, and try again."); return@now }
+            settings.places = settings.places + (name to f.pos)
+            say("Saved this place as $name. ${about(f)} Say take me to $name from anywhere.")
+        }
+    }
+
+    // ---------- navigation ----------
+    fun navigateTo(dest: String) {
+        val name = dest.removePrefix("the ").trim()
+        val place = settings.places[name]
+        settings.ways[name]?.let { if (place == null) { follow(name, it); return } }
+        if (place == null && name == "home") { say("I do not know where home is yet. When you are there, say save this place as home."); return }
+        if (!needCloud("Navigation")) return
+        ensurePlace {
+            stopNavigation(silent = true)
+            if (place != null) { say("Planning the way to $name."); startFromHere(place); return@ensurePlace }
+            say("Searching for $name.")
+            Bg.cloud(waking, { backend.search(name, location.lastKnown()) }) { r ->
+                r.onFailure { say(it.message ?: "Search failed.") }
+                r.onSuccess { list ->
+                    val p = list.firstOrNull() ?: return@onSuccess say("I could not find $name.")
+                    say("Found ${p.name}. Planning a walking route.")
+                    startFromHere(p.pos)
+                }
+            }
+        }
+    }
+
+    private fun startFromHere(to: LatLon) = hereLocation.now(20_000) { f -> if (f == null) say(NO_FIX) else planRoute(f, to) }
+
+    private var replannedMs = 0L
+
+    private fun planRoute(from: Fix, to: LatLon, again: Boolean = false) {
+        Bg.cloud(waking, { backend.route(from.pos, to) }) { r ->
             r.onFailure { say(it.message ?: "Could not plan a route.") }
             r.onSuccess { (route, meters) ->
-                tracker = RouteTracker(route)
+                val t = RouteTracker(route)
+                tracker = t
                 setNav(true)
-                say("Route ready, about $meters metres. Walking directions only: keep using your cane or guide dog. I do not detect crossings.")
+                val vague = from.accuracyM > 40
+                say(when {
+                    again -> "New route, about $meters metres."
+                    vague -> "Route ready, about $meters metres. You seem to be indoors: say take me out to find the door. When you are outside, say which way."
+                    else -> "Route ready, about $meters metres. Keep using your cane or guide dog. I do not detect crossings."
+                })
+                if (!vague) hub.afterSpeech { if (tracker === t) face(from.pos, t) }
                 location.start { fix ->
-                    tracker?.update(fix)?.let { say(it, Priority.NAV) }
-                    if (tracker?.arrived == true) stopNavigation(silent = true)
+                    if (tracker !== t) return@start
+                    t.update(fix)?.let { say(it, Priority.NAV) }
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (t.arrived) stopNavigation(silent = true)
+                    else if (t.offRoute && now - replannedMs > 20_000) { replannedMs = now; planRoute(fix, to, again = true) }
+                }
+            }
+        }
+    }
+
+    private var facing: Turner? = null
+
+    /** Turns the user towards the route. A sentence like "walk east" is useless without seeing a map. */
+    private fun face(pos: LatLon, t: RouteTracker) {
+        val target = t.ahead(pos) ?: return
+        if (recorder != null || follower != null) return
+        val turner = Turner(Geo.bearing(pos, target))
+        facing = turner
+        val end = android.os.SystemClock.elapsedRealtime() + 40_000
+        motion.start { h ->
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (facing !== turner || now > end) { if (facing === turner) stopMoving(); return@start }
+            if (alerter.speaking) return@start
+            turner.update(h, now)?.let { say(it, Priority.NAV) }
+            if (turner.aligned) { stopMoving(); say("This is the direction. Walk when you have checked it is clear.", Priority.NAV) }
+        }
+    }
+
+    private fun whichWay() {
+        val t = tracker ?: return say("No route is running. Say take me to, and a place.")
+        ensurePlace {
+            hereLocation.now { f ->
+                when {
+                    f == null -> say(NO_FIX)
+                    f.accuracyM > 40 -> say("Your position is not exact enough yet. Move away from buildings and ask again.")
+                    else -> { say("Turn slowly."); hub.afterSpeech { if (tracker === t) face(f.pos, t) } }
                 }
             }
         }
     }
 
     fun stopNavigation(silent: Boolean = false) {
-        main.removeCallbacks(noGps)
+        if (facing != null) stopMoving()
         location.stop(); tracker = null; setNav(false)
         if (!silent) say("Navigation stopped.")
     }
@@ -353,7 +523,7 @@ class AppController(
             sosActive = true
             sosStartedMs = android.os.SystemClock.elapsedRealtime()
             Bg.run({ backend.wake() }) { } // so the live link has a chance to be ready in time
-            sosLocation.start { } // use the countdown to get a fresh position
+            sosLocation.start(network = true) { } // use the countdown to get a fresh position
             say(o.text, Priority.SOS)
             main.postDelayed(sosTick, 1000)
         }
@@ -426,7 +596,7 @@ class AppController(
     fun run(c: Command) {
         when (c) {
             Command.StartGuidance -> if (liveOn) say("Guidance is already running.") else toggleLive()
-            Command.StopGuidance -> { if (liveOn) toggleLive(); stopNavigation(silent = true); alerter.stop()
+            Command.StopGuidance -> { seeking = 0; stopMoving(); if (liveOn) toggleLive(); stopNavigation(silent = true); alerter.stop()
                 total?.let { say("Counting finished. Total $it rupees.") } ?: run { status = "Stopped." }
                 total = null }
             Command.Read -> readText()
@@ -441,6 +611,18 @@ class AppController(
             Command.Permissions -> askAll()
             Command.OpenSettings -> { go(Screen.SETTINGS); say("Settings are open. A sighted person can help here. You can also say: speak Kannada, faster, slower, or add contact.") }
             is Command.Navigate -> navigateTo(c.destination)
+            Command.WhereAmI -> whereAmI()
+            Command.WhichWay -> whichWay()
+            is Command.Find -> find(c.target)
+            Command.WayOut -> wayOut()
+            Command.RecordWay -> recordWay()
+            is Command.SaveWay -> named(c.name, "What should I call this way?", ::saveWay)
+            Command.WayBack -> if (lastWay.isEmpty()) say("I have not followed or learned a way yet.") else follow("the start", Way.reverse(lastWay))
+            is Command.SavePlace -> named(c.name, "What should I call this place?", ::savePlace)
+            Command.MyPlaces -> say(listOfNotNull(
+                settings.places.keys.takeIf { it.isNotEmpty() }?.joinToString(prefix = "Places: ", postfix = "."),
+                settings.ways.keys.takeIf { it.isNotEmpty() }?.joinToString(prefix = "Ways indoors: ", postfix = "."),
+            ).joinToString(" ").ifEmpty { "Nothing is saved yet. Say save this place, or remember the way." })
             is Command.Ask -> askQuestion(c.question)
             else -> hub.handle(c)
         }
@@ -475,6 +657,12 @@ class AppController(
     fun shutdown() {
         if (navOn) stopNavigation(silent = true)
         if (!liveOn) camera.stop()
-        location.stop(); sosLocation.stop()
+        location.stop(); sosLocation.stop(); hereLocation.stop(); motion.stop()
+    }
+
+    private companion object {
+        const val LOOKS = 10 // each look is one A I request
+        val OUT = setOf("out", "outside", "exit", "door", "main door", "front door", "way out")
+        const val NO_FIX = "I cannot find your position. Indoors there is often no GPS: go near a window or outside. To find the door, say take me out."
     }
 }

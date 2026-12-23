@@ -15,6 +15,16 @@ sealed interface Command {
     data object StopSharing : Command
     data class Navigate(val destination: String) : Command
     data class Ask(val question: String) : Command
+    data object WhereAmI : Command
+    data object WhichWay : Command
+    data class Find(val target: String) : Command
+    data object WayOut : Command
+    data object RecordWay : Command
+    data object WayBack : Command
+    data object MyPlaces : Command
+    /** An empty name means: ask for it. */
+    data class SaveWay(val name: String) : Command
+    data class SavePlace(val name: String) : Command
 
     // talking to the app
     data object Repeat : Command
@@ -69,6 +79,10 @@ object CommandParser {
     private val repeat = listOf("repeat", "say again", "फिर से", "ಮತ್ತೆ", "మళ్ళీ")
     private val navigate = listOf("navigate to ", "take me to ", "directions to ", "walk to ", "go to ")
     private val call = listOf("call ", "phone ", "ring ", "dial ")
+    private val find = listOf("find the ", "find my ", "find a ", "find ", "where is the ", "where is my ", "where's the ", "where's my ", "look for the ", "look for my ", "look for ")
+    private val savePlace = listOf("save this place as ", "remember this place as ", "save this location as ", "save place as ", "this place is ")
+    private val saveWay = listOf("save the way as ", "save this way as ", "save way as ", "save the way to ")
+    private val nearest = listOf("find the nearest ", "find nearest ", "where is the nearest ", "where's the nearest ", "nearest ", "find the way to ", "show me the way to ", "follow the way to ")
     private val open = listOf("open ", "launch ")
     private val tap = listOf("tap on ", "click on ", "tap ", "click ", "press ", "select ")
     private val type = listOf("type ", "write ")
@@ -85,6 +99,16 @@ object CommandParser {
         put(Command.CountNotes, "count money", "count my money", "count notes", "count my notes", "count the money", "start counting")
         put(Command.NextNote, "next", "next note", "another note", "one more", "one more note", "add another note")
         put(Command.NoteTotal, "total", "what is the total", "what's the total", "how much in total", "how much money do i have")
+        put(Command.WhereAmI, "where am i", "where am i now", "what is my location", "what's my location", "my location", "what place is this", "tell me where i am")
+        put(Command.WhichWay, "which way", "which way now", "which way do i go", "which direction", "am i going the right way", "where should i face", "where do i go")
+        put(Command.WayOut, "take me out", "take me outside", "get me out", "way out", "find the way out", "find the exit", "find exit", "how do i get out", "help me get out",
+            "i want to go out", "i want to go outside", "take me out of the room", "take me out of this room", "exit the room", "leave the room")
+        put(Command.RecordWay, "remember the way", "remember this way", "remember my way", "record the way", "record this way", "learn the way", "learn this way")
+        put(Command.WayBack, "take me back", "way back", "go back the same way", "take me back the same way")
+        put(Command.SaveWay(""), "save the way", "save this way", "save way")
+        put(Command.SavePlace(""), "save this place", "remember this place", "save place", "save this location")
+        put(Command.MyPlaces, "my places", "saved places", "what places do you know", "my ways")
+        put(Command.Navigate("home"), "take me home", "take me back home", "i want to go home", "navigate home", "walk home")
         put(Command.Permissions, "allow permissions", "allow permission", "permissions", "give permissions")
         put(Command.MyContacts, "my contacts", "emergency contacts", "who are my contacts", "who is my contact", "who is my emergency contact", "who are my emergency contacts")
         put(Command.Help, "help", "commands", "what can i say", "what can you do")
@@ -142,6 +166,10 @@ object CommandParser {
         after(raw, t, call)?.let { return Command.CallName(it) }
         after(raw, t, open)?.let { return Command.OpenApp(it) }
         after(raw, t, tap)?.let { return Command.Tap(it) }
+        after(raw, t, savePlace)?.let { return Command.SavePlace(it.lowercase()) }
+        after(raw, t, saveWay)?.let { return Command.SaveWay(it.lowercase()) }
+        after(raw, t, nearest)?.let { return Command.Navigate(it.lowercase()) }
+        after(raw, t, find)?.let { return Command.Find(it.lowercase()) }
         after(raw, t, navigate)?.let { return Command.Navigate(it.lowercase()) }
         if (any(t, stopShare)) return Command.StopSharing
         if (any(t, stop)) return Command.StopGuidance
@@ -167,6 +195,7 @@ object CommandParser {
         return when (c) {
             is Command.Ask -> null
             is Command.Type, is Command.Navigate, is Command.WebSearch -> c.takeIf { words <= 25 }
+            is Command.Find, is Command.SavePlace, is Command.SaveWay -> c.takeIf { words <= 8 }
             is Command.CallName -> c.takeIf { words <= 3 }
             is Command.OpenApp, is Command.Tap -> c.takeIf { words <= 6 }
             else -> c.takeIf { words <= 4 }

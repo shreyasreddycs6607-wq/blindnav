@@ -59,6 +59,19 @@ class Settings(ctx: Context) {
             .map { it.split('|', limit = 2).let { (n, num) -> Contact(n, num) } }
         set(v) = p.edit().putString("contacts", v.joinToString("\n") { "${it.name.replace('|', ' ')}|${it.number.trim()}" }).apply()
 
+    /** Saved places ("home"), kept on the phone only. */
+    var places: Map<String, com.blindnav.core.LatLon>
+        get() = p.getString("places", "")!!.lines().mapNotNull {
+            val (n, a, o) = it.split('|').takeIf { x -> x.size == 3 } ?: return@mapNotNull null
+            n to com.blindnav.core.LatLon(a.toDoubleOrNull() ?: return@mapNotNull null, o.toDoubleOrNull() ?: return@mapNotNull null)
+        }.toMap()
+        set(v) = p.edit().putString("places", v.entries.joinToString("\n") { "${it.key.replace('|', ' ')}|${it.value.lat}|${it.value.lon}" }).apply()
+
+    /** Remembered indoor ways, name to legs. */
+    var ways: Map<String, List<com.blindnav.core.Leg>>
+        get() = p.getString("ways", "")!!.lines().filter { '|' in it }.associate { it.substringBefore('|') to com.blindnav.core.Way.decode(it.substringAfter('|')) }
+        set(v) = p.edit().putString("ways", v.entries.joinToString("\n") { "${it.key.replace('|', ' ')}|${com.blindnav.core.Way.encode(it.value)}" }).apply()
+
     fun clearAll() = p.edit().clear().apply()
 
     fun langCode() = language.substringBefore('-')

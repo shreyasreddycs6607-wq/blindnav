@@ -423,6 +423,15 @@ async def _nominatim_search(q: str, lat: float | None, lon: float | None) -> lis
     return [{"name": ", ".join(p["display_name"].split(", ")[:3]), "lat": float(p["lat"]), "lon": float(p["lon"])} for p in data]
 
 
+@app.get("/v1/nav/where")
+async def nav_where(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180), dev: str = Depends(device)):
+    d = await _get_json(os.environ.get("NOMINATIM_URL", "https://nominatim.openstreetmap.org").rstrip("/") + "/reverse",
+                        lat=lat, lon=lon, format="jsonv2", zoom=18)
+    if not d.get("display_name"):
+        raise ApiError(404, "not_found", "The map has no address for this place.")
+    return {"address": ", ".join(d["display_name"].split(", ")[:4])}
+
+
 def decode_polyline6(s: str) -> list[list[float]]:
     return decode_polyline(s, 6)
 

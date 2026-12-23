@@ -28,6 +28,10 @@ The screens follow the BlindNav design canvas (obsidian, emerald, gold, titanium
 | Live location link | Position goes to your server every ~15 s from the foreground service (screen off is fine); contacts open the link in any browser. "Stop sharing location" button or say "stop sharing" ends it | Yes |
 | Volume keys | Down x3 = SOS, up x2 = interrupt and speak a command. In every app when the accessibility service is on; otherwise only while BlindNav is open | No |
 | Background guidance | Foreground service + notification; guidance and navigation continue with the screen off | No / Yes for navigation |
+| Getting out of a room | "Take me out" or "find the door": looks through the camera up to 10 times and says where it is (clock direction, steps, handle side). Uses online AI, which can be wrong | Yes |
+| Remembered indoor ways | "Remember the way", walk it once, "save the way as exit". Later "take me out" or "take me to exit" plays it back by compass and step count; "take me back" reverses it. No GPS or map works indoors, so there is no position correction: good for a flat, poor over long distances or near steel and lifts | No |
+| Where am I, saved places | "Where am I" gives the address and how exact it is; "save this place as home", then "take me home" | Address and route only |
+| Finding the direction | When a route starts, and on "which way", says turn left or right until you face it. Leaving the route plans a new one | Yes |
 | Counting money | "Count money", then "next note" for each one; speaks a running total. Unsure notes are not added | No |
 | Calls | "Call Amma": emergency contacts, then the phone book; asks yes or no first. "Call ambulance" only prepares 112: Android does not let apps ring it | No |
 | **Ultimate Assistant** (switch) | Reads the screen of any app as it changes, web pages included; says who a notification is from (only the sender while locked); always listens: "open YouTube", "tap search", "type hello", "scroll down", "back", "home", "summarise", "BlindNav, <question>". Passwords are never read or typed. Turn BlindNav on once in Android accessibility settings | Only for summarise and questions |
@@ -36,7 +40,7 @@ The screens follow the BlindNav design canvas (obsidian, emerald, gold, titanium
 | Speech priority | SOS > hazard > your request > navigation > ambient; lower never cuts off higher | No |
 
 ## Tests
-`gradlew.bat :app:testDebugUnitTest`: 52 tests, all pass. 36 cover plain logic; 16 (`PhoneFlowTest`) run the app on a simulated Android: SOS opening WhatsApp, voice send, no-contact and no-WhatsApp cases, passwords never read, notifications. The home screen is drawn to `app/build/home.png`.
+`gradlew.bat :app:testDebugUnitTest`: 57 tests, all pass. 39 cover plain logic; 18 (`PhoneFlowTest`) run the app on a simulated Android: SOS opening WhatsApp, voice send, no-contact and no-WhatsApp cases, passwords never read, notifications. The home screen is drawn to `app/build/home.png`.
 Backend: `python -m pytest -q` in `../backend`: 19 tests, all pass (AI, maps and SMS providers are mocked).
 **Not tested:** anything that needs a phone, camera, microphone, GPS, speech engine, or the real AI/SMS/routing services.
 

@@ -362,7 +362,7 @@ class Hub(private val app: BlindNavApp) {
         val WHATSAPP = listOf("com.whatsapp", "com.whatsapp.w4b")
         const val ULTIMATE_ON = "Ultimate Assistant is on. I will read your screen and your notifications, and I am always listening. " +
             "Say open, tap, type, scroll, back or home. Press volume up twice to interrupt me. Say assistant off to stop."
-        const val HELP = "You can say: start guidance. What is in front. Read this. What note is this. Count money. Take me to, and a place. Call, and a name. " +
+        const val HELP = "You can say: start guidance. What is in front. Read this. What note is this. Count money. Where am I. Find the door. Take me out. Take me to, and a place. Save this place as home. Remember the way, to learn a way indoors. Call, and a name. " +
             "S O S. Add contact. What time is it. Search for something. Turn on assistant, to control the whole phone. " +
             "For any question, say BlindNav first, then your question. Say stop to stop anything."
     }

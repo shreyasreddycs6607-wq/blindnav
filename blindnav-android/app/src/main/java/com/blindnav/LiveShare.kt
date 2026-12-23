@@ -33,7 +33,7 @@ class LiveShare(private val app: BlindNavApp) {
     }
 
     /** Called by the service once it holds the location foreground type. */
-    fun ensureRunning() { if (active) loc.start(::onFix) }
+    fun ensureRunning() { if (active) loc.start(onFix = ::onFix) }
 
     private fun onFix(fix: Fix) {
         val t = track ?: return
