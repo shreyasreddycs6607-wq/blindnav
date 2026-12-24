@@ -15,7 +15,7 @@ class MainActivity : ComponentActivity() {
     private val hub get() = (application as BlindNavApp).hub
 
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        pendingPermission?.invoke(result.values.all { it })
+        pendingPermission?.invoke(granted(result))
         pendingPermission = null
     }
 
@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
         greet = savedInstanceState == null && !hub.hasPending // opened to carry out a spoken command: do not talk over it
         controller = AppController(
             this,
-            askPermission = { perms, cb -> pendingPermission = cb; permissionLauncher.launch(perms) },
+            askPermission = { perms, cb -> if (!isDestroyed) { pendingPermission = cb; permissionLauncher.launch(perms) } },
             keepScreenOn = { on ->
                 if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -73,3 +73,6 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
+
+/** Android answers a question that was interrupted with an empty list: that is not a yes. */
+internal fun granted(r: Map<String, Boolean>) = r.isNotEmpty() && r.values.all { it }

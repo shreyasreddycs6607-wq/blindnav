@@ -23,7 +23,8 @@ enum class Priority(val rank: Int) { AMBIENT(0), NAV(1), USER(2), HAZARD(3), SOS
  */
 class Alerter(context: Context, private val settings: Settings) : AutoCloseable {
     private val vibrator = context.getSystemService(VibratorManager::class.java).defaultVibrator
-    private val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 90)
+    /** Android throws when it has no sound channel left (after a restart, or when many apps play). No beep is better than no app. */
+    private val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 90) }.getOrNull()
     private var ready = false
     private var failed = false
     private var spokeAt = 0L
@@ -50,7 +51,7 @@ class Alerter(context: Context, private val settings: Settings) : AutoCloseable 
 
     fun alert(a: Alert) {
         if (a.level == Level.URGENT) {
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 150)
+            tone?.startTone(ToneGenerator.TONE_PROP_BEEP2, 150)
             vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 200, 100, 200), -1))
             say(a.text, Priority.HAZARD, "en-IN")
         } else {
@@ -123,10 +124,10 @@ class Alerter(context: Context, private val settings: Settings) : AutoCloseable 
         curRank = -1
     }
 
-    fun beep() = tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
+    fun beep() { tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 120) }
 
     override fun close() {
         tts.shutdown()
-        tone.release()
+        tone?.release()
     }
 }

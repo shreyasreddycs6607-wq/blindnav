@@ -1,4 +1,4 @@
-# BlindNav Android prototype (v0.9)
+# BlindNav Android prototype (v0.10)
 
 **Assistive only. Not a substitute for a white cane or guide dog. Not safety-certified, not field-validated.**
 Tests pass on a simulated Android. On a real phone (Galaxy S24+) only installing and starting the app, and an S O S that crashed in 0.5 (fixed since, not yet retested), have been seen. **Everything else is unproven on a phone.**
@@ -38,12 +38,12 @@ The screens follow the BlindNav design canvas (obsidian, emerald, gold, titanium
 | Counting money | "Count money", then "next note" for each one; speaks a running total. Unsure notes are not added | No |
 | Calls | "Call Amma": emergency contacts, then the phone book; asks yes or no first. "Call ambulance" only prepares 112: Android does not let apps ring it | No |
 | **Ultimate Assistant** (switch) | Reads the screen of any app as it changes, web pages included; says who a notification is from (only the sender while locked); always listens: "open YouTube", "tap search", "type hello", "scroll down", "back", "home", "summarise", "BlindNav, <question>". Passwords are never read or typed. Turn BlindNav on once in Android accessibility settings | Only for summarise and questions |
-| Voice control | The big button switches the microphone on, and off again; it never switches itself on. Exceptions: the app asks a question, an S O S is running, or Ultimate Assistant is on. Leaving the app switches it off. Say "help" for the list. Emergency contacts can be added by voice | Speech recognition may use internet |
+| Voice control | The big button switches the microphone on, and off again; it never switches itself on. Exceptions: the app asks a question, an S O S is running, or Ultimate Assistant is on. Leaving the app switches it off. Say "help" for the list. One "back" does not close the app, it takes two. Emergency contacts can be added by voice | Speech recognition may use internet |
 | Settings / privacy | Language, speech speed, cloud on/off, server address, emergency contacts, delete all data | No |
 | Speech priority | SOS > hazard > your request > navigation > ambient; lower never cuts off higher | No |
 
 ## Tests
-`gradlew.bat :app:testDebugUnitTest`: 66 tests, all pass. 43 cover plain logic; 23 (`PhoneFlowTest`) run the app on a simulated Android: SOS opening WhatsApp, voice send, no-contact and no-WhatsApp cases, passwords never read, notifications. The home screen is drawn to `app/build/home.png`.
+`gradlew.bat :app:testDebugUnitTest`: 68 tests, all pass. 43 cover plain logic; 25 (`PhoneFlowTest`) run the app on a simulated Android: SOS opening WhatsApp, voice send, no-contact and no-WhatsApp cases, passwords never read, notifications. The home screen is drawn to `app/build/home.png`.
 Backend: `python -m pytest -q` in `../backend`: 25 tests, all pass (AI, maps and SMS providers are mocked).
 **Not tested:** anything that needs a phone, camera, microphone, GPS, speech engine, or the real AI/SMS/routing services.
 

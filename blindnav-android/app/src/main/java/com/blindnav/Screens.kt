@@ -58,6 +58,7 @@ private val BnScheme = darkColorScheme(
 
 @Composable
 fun AppUi(c: AppController) {
+    BackHandler { c.back() }
     MaterialTheme(colorScheme = BnScheme) {
         var splash by remember { mutableStateOf(true) }
         LaunchedEffect(Unit) { delay(1800); splash = false }

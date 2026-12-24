@@ -283,4 +283,20 @@ class PhoneFlowTest {
         assertTrue(com.blindnav.core.Geo.distanceM(r.path.first(), start) < 60); assertTrue(com.blindnav.core.Geo.distanceM(r.path.last(), end) < 60)
         assertNull(valhallaRoute("{}"))
     }
+
+    @Test fun oneAccidentalBackSwipeDoesNotCloseTheApp() {
+        val a = screen().get(); idle(3)
+        a.onBackPressedDispatcher.onBackPressed()
+        assertFalse(a.isFinishing); assertTrue(app.hub.status.startsWith("BlindNav is still open"))
+        idle(10); app.hub.status = ""
+        a.onBackPressedDispatcher.onBackPressed() // much later: counts as the first one again
+        assertTrue(app.hub.status.startsWith("BlindNav is still open"))
+        app.hub.status = ""
+        a.onBackPressedDispatcher.onBackPressed()
+        assertEquals("", app.hub.status) // the second one closes
+    }
+
+    @Test fun interruptedPermissionQuestionIsNotAYes() {
+        assertFalse(granted(emptyMap())); assertFalse(granted(mapOf("a" to true, "b" to false))); assertTrue(granted(mapOf("a" to true)))
+    }
 }

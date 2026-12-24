@@ -75,6 +75,16 @@ class AppController(
         }
     }
 
+    private var backMs = -BACK_AGAIN_MS
+
+    /** A swipe from the screen's edge is easily made by accident, and an app that vanishes without a word seems to have crashed. So it takes two. */
+    fun back() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - backMs < BACK_AGAIN_MS) { backMs = -BACK_AGAIN_MS; act.moveTaskToBack(true); return }
+        backMs = now
+        if (!sosCounting && !hub.awaitingSend) say("BlindNav is still open. Go back once more to close it.")
+    }
+
     fun go(s: Screen) { screen = s; status = "" }
 
     /** First start: permissions once, up front (never during an emergency), then one emergency contact, all by voice. */
@@ -691,6 +701,7 @@ class AppController(
     }
 
     private companion object {
+        const val BACK_AGAIN_MS = 6000L
         const val LOOKS = 10 // each look is one A I request
         val OUT = setOf("out", "outside", "exit", "door", "main door", "front door", "way out")
         const val NO_FIX = "I cannot find your position. Indoors there is often no GPS: go near a window or outside. To find the door, say take me out."
